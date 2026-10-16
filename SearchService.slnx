@@ -5,4 +5,7 @@
     <Project Path="src/SearchService.Domain/SearchService.Domain.csproj" />
     <Project Path="src/SearchService.Infrastructure/SearchService.Infrastructure.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SearchService.Api.Tests/SearchService.Api.Tests.csproj" />
+  </Folder>
 </Solution>
