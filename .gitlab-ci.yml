@@ -1,0 +1,66 @@
+stages:
+  - restore
+  - build
+  - test
+  - docker
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^sprint-[0-9]+$/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/.+$/'
+
+    - when: never
+
+variables:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  NUGET_PACKAGES: "$CI_PROJECT_DIR/.nuget/packages"
+
+default:
+  image: mcr.microsoft.com/dotnet/sdk:10.0
+  cache:
+    key:
+      files:
+        - Directory.Packages.props
+        - global.json
+    paths:
+      - .nuget/packages/
+
+restore:
+  stage: restore
+  script:
+    - dotnet restore SearchService.slnx
+
+build:
+  stage: build
+  script:
+    - dotnet restore SearchService.slnx
+    - dotnet build SearchService.slnx -c Release --no-restore
+    - dotnet format SearchService.slnx --verify-no-changes --no-restore
+
+test:
+  stage: test
+  script:
+    - dotnet restore SearchService.slnx
+    - dotnet test SearchService.slnx -c Release --no-restore
+
+docker-build:
+  stage: docker
+  image: docker:27.5.1-cli
+  services:
+    - name: docker:27.5.1-dind
+      alias: docker
+  cache: []
+  variables:
+    DOCKER_HOST: "tcp://docker:2376"
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
+  script:
+    - docker info
+    - docker build -t "search-service:$CI_COMMIT_SHORT_SHA" .
+    - docker image inspect "search-service:$CI_COMMIT_SHORT_SHA"
