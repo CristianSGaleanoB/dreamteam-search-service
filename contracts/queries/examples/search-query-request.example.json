@@ -1,0 +1,7 @@
+{
+  "query": "expense report",
+  "mode": "PHRASE",
+  "page": 1,
+  "pageSize": 25,
+  "ordering": "RELEVANCE"
+}

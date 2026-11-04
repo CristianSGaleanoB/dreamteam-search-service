@@ -1,0 +1,27 @@
+{
+  "queryId": "66666666-6666-4666-8666-666666666666",
+  "page": 1,
+  "pageSize": 25,
+  "totalHits": 2,
+  "ordering": "RELEVANCE",
+  "hits": [
+    {
+      "documentId": "42",
+      "score": 12.5,
+      "rank": 1,
+      "highlights": {
+        "title": ["Quarterly <em>expense report</em>"],
+        "content": ["The approved <em>expense</em> total is 4200 USD."]
+      }
+    },
+    {
+      "documentId": "84",
+      "score": 10.25,
+      "rank": 2,
+      "highlights": {
+        "title": ["Annual <em>expense report</em>"],
+        "content": ["Archived <em>expense report</em> for review."]
+      }
+    }
+  ]
+}

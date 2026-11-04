@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://paperless-ngx.local/contracts/search-query-request.v1.json",
+  "$comment": "Search-owned synchronous candidate-query request. Transport route and authorization remain outside this schema.",
+  "title": "SearchQueryRequest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["query", "mode", "page", "pageSize", "ordering"],
+  "properties": {
+    "query": { "type": "string", "minLength": 1 },
+    "mode": { "type": "string", "enum": ["FULL_TEXT", "PHRASE"] },
+    "page": { "type": "integer", "minimum": 1 },
+    "pageSize": { "type": "integer", "minimum": 1, "maximum": 100 },
+    "ordering": { "type": "string", "enum": ["RELEVANCE", "CREATED_DESC"] }
+  }
+}

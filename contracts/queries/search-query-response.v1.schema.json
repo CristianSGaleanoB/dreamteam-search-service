@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://paperless-ngx.local/contracts/search-query-response.v1.json",
+  "$comment": "Search-owned synchronous candidate-query response. Hits are candidates; Paperless performs final authorization filtering.",
+  "title": "SearchQueryResponse v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["queryId", "page", "pageSize", "totalHits", "ordering", "hits"],
+  "properties": {
+    "queryId": { "type": "string", "format": "uuid" },
+    "page": { "type": "integer", "minimum": 1 },
+    "pageSize": { "type": "integer", "minimum": 1, "maximum": 100 },
+    "totalHits": { "type": "integer", "minimum": 0 },
+    "ordering": { "type": "string", "enum": ["RELEVANCE", "CREATED_DESC"] },
+    "hits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["documentId", "score", "rank", "highlights"],
+        "properties": {
+          "documentId": { "type": "string", "minLength": 1 },
+          "score": { "type": "number" },
+          "rank": { "type": "integer", "minimum": 1 },
+          "highlights": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "content"],
+            "properties": {
+              "title": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "content": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        }
+      }
+    }
+  }
+}
