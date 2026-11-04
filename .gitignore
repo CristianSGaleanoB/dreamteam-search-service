@@ -6,6 +6,12 @@
 # dotenv files
 .env
 
+# CodeGraph index
+.codegraph/
+
+# Local ODD task tracking
+odd/
+
 # User-specific files
 *.rsuser
 *.suo
