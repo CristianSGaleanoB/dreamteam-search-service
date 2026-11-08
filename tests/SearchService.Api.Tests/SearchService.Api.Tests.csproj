@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SearchService.Api\SearchService.Api.csproj" />
+    <ProjectReference Include="..\..\src\SearchService.Application\SearchService.Application.csproj" />
+    <ProjectReference Include="..\..\src\SearchService.Infrastructure\SearchService.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>
