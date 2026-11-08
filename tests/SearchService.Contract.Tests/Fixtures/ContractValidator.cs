@@ -124,6 +124,19 @@ internal static class ContractValidator
 
     private static void ValidateArray(JsonElement schema, JsonElement value, string path, ICollection<string> errors)
     {
+        if (schema.TryGetProperty("uniqueItems", out var uniqueItems) && uniqueItems.ValueKind == JsonValueKind.True)
+        {
+            var items = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in value.EnumerateArray())
+            {
+                if (!items.Add(item.GetRawText()))
+                {
+                    errors.Add($"{path}: duplicate array item is not allowed by the contract.");
+                    break;
+                }
+            }
+        }
+
         if (!schema.TryGetProperty("items", out var itemSchema))
         {
             return;

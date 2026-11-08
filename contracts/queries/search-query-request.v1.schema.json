@@ -8,9 +8,25 @@
   "required": ["query", "mode", "page", "pageSize", "ordering"],
   "properties": {
     "query": { "type": "string", "minLength": 1 },
-    "mode": { "type": "string", "enum": ["FULL_TEXT", "PHRASE"] },
+    "mode": { "type": "string", "enum": ["FULL_TEXT", "PHRASE", "SEMANTIC", "HYBRID"] },
     "page": { "type": "integer", "minimum": 1 },
     "pageSize": { "type": "integer", "minimum": 1, "maximum": 100 },
-    "ordering": { "type": "string", "enum": ["RELEVANCE", "CREATED_DESC"] }
+    "ordering": { "type": "string", "enum": ["RELEVANCE", "CREATED_DESC"] },
+    "filters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tags": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "correspondent": { "type": "string", "minLength": 1 },
+        "documentType": { "type": "string", "minLength": 1 },
+        "createdAfter": { "type": "string", "format": "date-time" },
+        "createdBefore": { "type": "string", "format": "date-time" }
+      }
+    },
+    "includeHighlights": { "type": "boolean", "default": false }
   }
 }

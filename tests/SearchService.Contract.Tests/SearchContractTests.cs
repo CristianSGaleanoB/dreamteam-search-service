@@ -74,6 +74,8 @@ public sealed class SearchContractTests
     [Theory]
     [InlineData("FULL_TEXT")]
     [InlineData("PHRASE")]
+    [InlineData("SEMANTIC")]
+    [InlineData("HYBRID")]
     public void Query_request_accepts_each_supported_mode(string mode)
     {
         using var schema = ContractFixture.ReadQuerySchema("search-query-request.v1");
@@ -84,11 +86,41 @@ public sealed class SearchContractTests
     }
 
     [Fact]
+    public void Query_request_accepts_metadata_filters_and_highlight_preference()
+    {
+        using var schema = ContractFixture.ReadQuerySchema("search-query-request.v1");
+        using var example = ContractFixture.ReadQueryExample("search-query-request");
+        using var message = WithProperty(example.RootElement, "filters", new JsonObject
+        {
+            ["tags"] = new JsonArray("finance"),
+            ["correspondent"] = "Acme Corp",
+            ["documentType"] = "invoice",
+            ["createdAfter"] = "2026-01-01T00:00:00Z",
+        });
+        using var highlightedMessage = WithProperty(message.RootElement, "includeHighlights", JsonValue.Create(true)!);
+
+        Assert.Empty(ContractValidator.Validate(schema.RootElement, highlightedMessage.RootElement));
+    }
+
+    [Fact]
+    public void Query_request_rejects_duplicate_tag_filters()
+    {
+        using var schema = ContractFixture.ReadQuerySchema("search-query-request.v1");
+        using var example = ContractFixture.ReadQueryExample("search-query-request");
+        using var message = WithProperty(example.RootElement, "filters", new JsonObject
+        {
+            ["tags"] = new JsonArray("finance", "finance"),
+        });
+
+        Assert.Contains(ContractValidator.Validate(schema.RootElement, message.RootElement), error => error.Contains("$.filters.tags", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Query_request_rejects_unknown_mode_and_invalid_paging()
     {
         using var schema = ContractFixture.ReadQuerySchema("search-query-request.v1");
         using var example = ContractFixture.ReadQueryExample("search-query-request");
-        using var unknownMode = WithProperty(example.RootElement, "mode", JsonValue.Create("SEMANTIC")!);
+        using var unknownMode = WithProperty(example.RootElement, "mode", JsonValue.Create("UNSUPPORTED")!);
         using var invalidPage = WithProperty(example.RootElement, "page", JsonValue.Create(0)!);
         using var oversizedPage = WithProperty(example.RootElement, "pageSize", JsonValue.Create(101)!);
 
