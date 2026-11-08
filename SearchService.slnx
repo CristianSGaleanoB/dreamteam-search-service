@@ -7,5 +7,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/SearchService.Api.Tests/SearchService.Api.Tests.csproj" />
+    <Project Path="tests/SearchService.Contract.Tests/SearchService.Contract.Tests.csproj" />
   </Folder>
 </Solution>

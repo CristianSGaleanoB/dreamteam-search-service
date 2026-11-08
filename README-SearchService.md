@@ -4,6 +4,25 @@ Search Service is the foundation for the document search microservice in the **D
 
 > **Current status — US-017 (initialization):** The service starts independently, exposes `GET /health`, has an xUnit integration test, builds as a Docker image, and has a GitLab CI pipeline.
 
+## US020 contract baseline
+
+Search now carries a local, versioned contract baseline under `contracts/`.
+The green `SearchService.Contract.Tests` project validates strict asynchronous
+UPSERT/DELETE projection events and synchronous candidate-query request and
+response examples without a broker or search engine.
+
+Projection events include identity, correlation, causation, idempotency, and
+document-version fields. They contain searchable document data, including
+OCR-derived UTF-8 text, but never document or archive binaries or content-encoding metadata. Query responses
+return ordered candidate hits with score, rank, and highlights. **Paperless
+remains the final authorization authority** and filters candidates before it
+returns documents to a user.
+
+`tests/SearchService.Behavior.Guide` is deliberately outside the solution and
+currently RED because no query application boundary exists yet. It is the
+implementation guide, not evidence that Search behavior has been delivered.
+Read [contracts/README.md](contracts/README.md) for the contract details and
+its isolated-CI test command.
 ## Architecture
 
 The project follows a lightweight Clean Architecture approach with explicit dependencies:
