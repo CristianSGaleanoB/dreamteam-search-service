@@ -1,0 +1,16 @@
+Observed on 2026-11-08 with `docker compose -f docker-compose.elasticsearch.yml stop ollama`
+and the Search Service still running (Elasticsearch 8.19.0 healthy):
+
+GET /search?q=payment&mode=semantic
+HTTP 503
+{"code":"embedding_provider_unavailable","message":"The embedding provider at http://localhost:11434/ is unavailable or rejected the model 'all-minilm'."}
+
+GET /search?q=payment&mode=hybrid
+HTTP 503
+{"code":"embedding_provider_unavailable","message":"The embedding provider at http://localhost:11434/ is unavailable or rejected the model 'all-minilm'."}
+
+GET /search?q=payment            (fulltext, no embedding needed)
+HTTP 200
+
+GET /suggest?q=exp&field=title   (completion suggester, no embedding needed)
+HTTP 200
