@@ -1,6 +1,6 @@
 # Laboratory 6 Elasticsearch PoC evidence
 
-- Generated: 2026-11-08T23:53:30Z
+- Generated: 2026-11-09T00:17:07Z
 - Elasticsearch: 8.19.0
 - Ollama: 0.40.12
 - Embedding models available: all-minilm:latest (1b226e2802db)
