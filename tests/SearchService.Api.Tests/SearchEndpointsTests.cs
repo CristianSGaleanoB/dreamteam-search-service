@@ -166,6 +166,22 @@ public sealed class SearchEndpointsTests
         Assert.Equal("embedding_provider_unavailable", body.RootElement.GetProperty("code").GetString());
     }
 
+    [Theory]
+    [InlineData("/search?q=expense")]
+    [InlineData("/suggest?q=exp&field=title")]
+    public async Task Endpoints_return_service_unavailable_when_the_search_engine_is_down(string url)
+    {
+        var failure = new SearchEngineUnavailableException("Elasticsearch is unreachable.", new HttpRequestException());
+        using var factory = CreateFactory(new CapturingSearchApplication { SearchFailure = failure });
+        using var client = factory.CreateClient();
+
+        using var response = await client.GetAsync(url);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("search_engine_unavailable", body.RootElement.GetProperty("code").GetString());
+    }
+
     private static WebApplicationFactory<Program> CreateFactory(CapturingSearchApplication application) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
@@ -205,6 +221,11 @@ public sealed class SearchEndpointsTests
         public Task<IReadOnlyList<string>> SuggestAsync(SearchSuggestionQuery query, CancellationToken cancellationToken)
         {
             Suggestion = query;
+            if (SearchFailure is not null)
+            {
+                throw SearchFailure;
+            }
+
             return Task.FromResult<IReadOnlyList<string>>(["expense report"]);
         }
     }

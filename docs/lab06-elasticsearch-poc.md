@@ -121,6 +121,8 @@ Seed: `DELETE /paperless-search-lab06`, `PUT /paperless-search-lab06` (mapping a
    HNSW index built by Elasticsearch). The seed command writes them in the same bulk request as the text fields.
 4. Query time: for `semantic` and `hybrid` the query text is embedded with the same model and sent
    as `query_vector`. If Ollama cannot be reached the API answers `503 embedding_provider_unavailable`.
+   If Elasticsearch cannot be reached or answers with an error status, `/search` and `/suggest` answer
+   `503 search_engine_unavailable`.
    `fulltext`, `phrase` and `suggest` do not need Ollama.
 
 Model: `all-minilm` (sentence-transformers all-MiniLM-L6-v2, 384 dimensions), obtained with
@@ -131,7 +133,7 @@ the model digest that was used.
 
 | Layer | Where | What it proves |
 | --- | --- | --- |
-| Unit | `tests/SearchService.Api.Tests/SearchEndpointsTests.cs` | HTTP parameter mapping, validation limits, problem body `{code, message}`, 503 mapping |
+| Unit | `tests/SearchService.Api.Tests/SearchEndpointsTests.cs` | HTTP parameter mapping, validation limits, problem body `{code, message}`, 503 mapping for embedding provider and search engine outages |
 | Unit | `.../ElasticsearchSearchApplicationTests.cs` | Query DSL for every mode, filters inside kNN, `num_candidates >= k`, `track_scores`, refresh on seed, Ollama failure mapping |
 | Unit | `.../ElasticsearchPoCAssetsTests.cs` | 80 unique fixture documents, index mapping, compose images pinned |
 | Contract | `tests/SearchService.Contract.Tests` | v1 JSON schemas and examples |

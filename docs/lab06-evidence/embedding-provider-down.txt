@@ -14,3 +14,19 @@ HTTP 200
 
 GET /suggest?q=exp&field=title   (completion suggester, no embedding needed)
 HTTP 200
+
+Observed on 2026-11-08 with `docker compose -f docker-compose.elasticsearch.yml stop elasticsearch`
+and the Search Service still running:
+
+GET /search?q=expense
+HTTP 503
+{"code":"search_engine_unavailable","message":"Elasticsearch at http://localhost:9200/ is unreachable or answered with an error status."}
+
+GET /suggest?q=exp&field=title
+HTTP 503
+{"code":"search_engine_unavailable","message":"Elasticsearch at http://localhost:9200/ is unreachable or answered with an error status."}
+
+GET /health
+HTTP 200
+
+After `start elasticsearch`, GET /search?q=expense answered 200 and the index still held 80 documents (data volume kept).

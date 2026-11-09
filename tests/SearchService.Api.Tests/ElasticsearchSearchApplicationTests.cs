@@ -178,6 +178,37 @@ public sealed class ElasticsearchSearchApplicationTests
             () => provider.EmbedAsync(["payment"], CancellationToken.None));
     }
 
+    [Fact]
+    public async Task Search_and_suggest_report_an_unreachable_engine_as_search_engine_unavailable()
+    {
+        using var client = new HttpClient(new ThrowingHandler()) { BaseAddress = new Uri("http://elasticsearch.test") };
+        var application = CreateApplication(client);
+
+        await Assert.ThrowsAsync<SearchEngineUnavailableException>(() => application.SearchAsync(
+            new SearchQuery("expense", SearchMode.FullText, 1, 5, SearchOrdering.Relevance, SearchFilters.Empty, false),
+            CancellationToken.None));
+        await Assert.ThrowsAsync<SearchEngineUnavailableException>(() => application.SuggestAsync(
+            new SearchSuggestionQuery("exp", SearchSuggestionField.Title, 5),
+            CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Search_reports_an_engine_error_status_as_search_engine_unavailable()
+    {
+        using var client = new HttpClient(new StatusHandler(HttpStatusCode.ServiceUnavailable)) { BaseAddress = new Uri("http://elasticsearch.test") };
+        var application = CreateApplication(client);
+
+        await Assert.ThrowsAsync<SearchEngineUnavailableException>(() => application.SearchAsync(
+            new SearchQuery("expense", SearchMode.FullText, 1, 5, SearchOrdering.Relevance, SearchFilters.Empty, false),
+            CancellationToken.None));
+    }
+
+    private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status));
+    }
+
     private sealed class ThrowingHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

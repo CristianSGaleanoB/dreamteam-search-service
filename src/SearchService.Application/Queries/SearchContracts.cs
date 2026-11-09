@@ -14,6 +14,12 @@ public interface ITextEmbeddingProvider
         CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Raised when the search engine is unreachable, times out or answers with an error status.
+/// </summary>
+public sealed class SearchEngineUnavailableException(string message, Exception innerException)
+    : Exception(message, innerException);
+
 public sealed record SearchQuery(
     string Query,
     SearchMode Mode,

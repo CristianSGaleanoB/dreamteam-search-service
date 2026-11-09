@@ -15,13 +15,7 @@ public sealed class ElasticsearchSearchApplication(
     public async Task<SearchPage> SearchAsync(SearchQuery query, CancellationToken cancellationToken)
     {
         var request = await CreateSearchRequestAsync(query, cancellationToken);
-        using var response = await client.PostAsJsonAsync(
-            $"{options.IndexName}/_search",
-            request,
-            cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(cancellationToken));
+        using var body = await PostSearchAsync(request, cancellationToken);
         return ParseSearchPage(body.RootElement, query);
     }
 
@@ -53,13 +47,7 @@ public sealed class ElasticsearchSearchApplication(
             },
         };
 
-        using var response = await client.PostAsJsonAsync(
-            $"{options.IndexName}/_search",
-            request,
-            cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(cancellationToken));
+        using var body = await PostSearchAsync(request, cancellationToken);
         return body.RootElement
             .GetProperty("suggest")
             .GetProperty(SuggestionName)[0]
@@ -67,6 +55,27 @@ public sealed class ElasticsearchSearchApplication(
             .EnumerateArray()
             .Select(option => option.GetProperty("text").GetString()!)
             .ToArray();
+    }
+
+    private async Task<JsonDocument> PostSearchAsync(JsonObject request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await client.PostAsJsonAsync($"{options.IndexName}/_search", request, cancellationToken);
+            response.EnsureSuccessStatusCode();
+
+            return JsonDocument.Parse(await response.Content.ReadAsStreamAsync(cancellationToken));
+        }
+        catch (HttpRequestException exception)
+        {
+            throw new SearchEngineUnavailableException(
+                $"Elasticsearch at {client.BaseAddress} is unreachable or answered with an error status.",
+                exception);
+        }
+        catch (TaskCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new SearchEngineUnavailableException("Elasticsearch timed out.", exception);
+        }
     }
 
     private async Task<JsonObject> CreateSearchRequestAsync(SearchQuery query, CancellationToken cancellationToken)

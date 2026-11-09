@@ -75,6 +75,10 @@ public sealed class SearchController(ISearchQueryApplication searchApplication) 
         {
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemBody("embedding_provider_unavailable", exception.Message));
         }
+        catch (SearchEngineUnavailableException exception)
+        {
+            return SearchEngineUnavailable(exception);
+        }
     }
 
     [HttpGet("/suggest")]
@@ -95,8 +99,15 @@ public sealed class SearchController(ISearchQueryApplication searchApplication) 
             return InvalidRequest("Parameter limit must be between 1 and 20.");
         }
 
-        var suggestions = await searchApplication.SuggestAsync(new SearchSuggestionQuery(request.Query, field, request.Limit), cancellationToken);
-        return Ok(new SuggestionResponse(suggestions));
+        try
+        {
+            var suggestions = await searchApplication.SuggestAsync(new SearchSuggestionQuery(request.Query, field, request.Limit), cancellationToken);
+            return Ok(new SuggestionResponse(suggestions));
+        }
+        catch (SearchEngineUnavailableException exception)
+        {
+            return SearchEngineUnavailable(exception);
+        }
     }
 
     public sealed class SearchHttpRequest
@@ -214,6 +225,9 @@ public sealed class SearchController(ISearchQueryApplication searchApplication) 
             _ => Assign(default, out ordering, false),
         };
     }
+
+    private ObjectResult SearchEngineUnavailable(SearchEngineUnavailableException exception) =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemBody("search_engine_unavailable", exception.Message));
 
     private BadRequestObjectResult InvalidRequest(string message) => BadRequest(new ProblemBody("invalid_request", message));
 
