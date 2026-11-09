@@ -1,0 +1,21 @@
+# Elasticsearch external versioning with documentVersion (contract search-projection-upsert.v1)
+
+1) UPSERT documentId=42 documentVersion=7 (first delivery)
+created version 7
+2) Same event redelivered (documentVersion=7): rejected, nothing changes
+409 version_conflict_engine_exception
+3) Stale event arrives late (documentVersion=6): rejected
+409 version_conflict_engine_exception
+4) Newer event (documentVersion=8): applied
+updated version 8
+5) DELETE documentVersion=9: applied
+deleted version 9
+6) Stale UPSERT (documentVersion=8) after the delete: rejected, the document is not resurrected
+409 version_conflict_engine_exception
+7) Documents visible in the index after all of the above: 0
+
+8) Bulk re-index of the same 80 documentIds twice, in a fresh scratch index
+   bulk run 1: errors=False item statuses=[201]
+   bulk run 2: errors=True item statuses=[409]
+   documents after two bulk runs: 80
+   (the second run answers 409 for every item: a redelivery is a no-op and nothing is duplicated)

@@ -118,7 +118,7 @@ Seed: `DELETE /paperless-search-lab06`, `PUT /paperless-search-lab06` (mapping a
 2. Validation: the provider rejects a response whose vector count differs from the input count or
    whose dimension is not 384.
 3. Storage: each vector is stored in the document field `embedding` (`dense_vector`, cosine similarity,
-   HNSW index built by Elasticsearch). The seed command writes them in the same bulk request as the text fields.
+   quantized `int8_hnsw` index that Elasticsearch 8.19 builds by default). The seed command writes them in the same bulk request as the text fields.
 4. Query time: for `semantic` and `hybrid` the query text is embedded with the same model and sent
    as `query_vector`. If Ollama cannot be reached the API answers `503 embedding_provider_unavailable`.
    If Elasticsearch cannot be reached or answers with an error status, `/search` and `/suggest` answer
@@ -138,6 +138,7 @@ the model digest that was used.
 | Unit | `.../ElasticsearchPoCAssetsTests.cs` | 80 unique fixture documents, index mapping, compose images pinned |
 | Contract | `tests/SearchService.Contract.Tests` | v1 JSON schemas and examples |
 | Containers | `scripts/lab06-elasticsearch-evidence.sh` | 33 checks against real Elasticsearch and Ollama, see `docs/lab06-evidence/evidence-report.md` |
+| Containers | `scripts/lab06-elasticsearch-idempotency.sh` | External versioning with `documentVersion`: duplicates and stale events answer 409, a versioned delete is not undone by a stale upsert, a repeated bulk keeps 80 documents. Output in `docs/lab06-evidence/idempotency-versioning.txt`. The C# PoC does not send versions yet, so this proves the Elasticsearch mechanism, not the service code. |
 
 Unit tests use fake HTTP handlers. They do not prove Elasticsearch or Ollama behavior. Only the
 evidence script does.
@@ -153,3 +154,5 @@ evidence script does.
 - The `501` response in the OpenAPI is kept in the controller but nothing in this PoC raises it.
 - Text analysis uses the standard analyzer: no stemming, no language specific analysis.
 - Single node, security disabled, index recreated by the seed command: not production settings.
+
+Screenshots of the contract, responses, mapping, degradation and test runs are kept with the lab document in `analysis-artifacts/labs/images/lab06/`.
