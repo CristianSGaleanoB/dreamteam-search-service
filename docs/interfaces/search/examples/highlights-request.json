@@ -1,0 +1,8 @@
+{
+  "mode": "TEXT",
+  "queryText": "invoice",
+  "rootDocumentIds": [
+    42,
+    73
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "hits": [],
+  "hasMore": false,
+  "nextCursor": null,
+  "candidateCount": {
+    "value": 0,
+    "relation": "EXACT"
+  }
+}

@@ -1,0 +1,1026 @@
+openapi: 3.1.0
+info:
+  title: Search Service Internal Query API
+  version: 1.0.0-draft
+  description: PROPOSED FOR REVIEW. Internal ACL-to-Search contract; no endpoint is implemented. Authentication
+    mechanism, autocomplete, pagination, counts and relevance tolerances remain open. Only Paperless decides document
+    visibility. All examples contain fictional data. Every operation requires an authenticated internal service
+    caller; the authentication mechanism is not yet selected. Root and seed IDs are positive numeric Paperless primary
+    keys. Future ownerId, viewerUserIds and viewerGroupIds are also numeric Paperless IDs and are not inputs to
+    this query API. Clients must preserve 64-bit integer precision. Operational integration requires authenticated,
+    authorized service-to-service access. The concrete IAM mechanism is pending; no OpenAPI securitySchemes or security
+    requirements are formally defined here, so generated clients and validators cannot enforce authentication. This
+    draft does not claim authentication is implemented. No end-user identity is required by these operations; Paperless
+    retains end-user authorization.
+servers:
+  - url: /
+    description: Relative origin placeholder; deployments must configure the actual internal service origin.
+paths:
+  /api/v1/search/candidates:
+    post:
+      operationId: SearchCandidates
+      summary: Retrieve ordered search candidates
+      description: 'Return ordered candidate roots, not authorized documents. Paperless validates MORE_LIKE seed
+        before calling. Exhaust all candidate pages for exact authorized counts or bulk selections. Sort by requested
+        field and direction with rootDocumentId as deterministic final tie-breaker. Default relevance is best-first.
+        ORM-collated fields are deliberately absent: Paperless must obtain all candidates, authorize and perform
+        its own sort before paging. Cursors bind mode, query, sort, snapshot and internal caller; cursor expiry
+        returns 410. Permission changes require fresh checks; index snapshots can lag document changes. No permission-snapshot
+        narrowing is defined in this draft because stale grants can omit newly visible documents. MORE_LIKE uses
+        relevance ordering only, matching the current API; sort is not accepted for that mode. candidateRank is
+        the absolute, one-based ordinal in the complete stable candidate ordering for this cursor traversal; it
+        does not restart at page boundaries and is never an authorized rank. The final tie-breaker is ascending
+        rootDocumentId. A cursor is opaque, caller-bound and bound to the original mode, query, sort and snapshot;
+        reject altered context as INVALID_CURSOR and expired context as CURSOR_EXPIRED. Do not silently resume against
+        a new snapshot. Bulk selection and exact authorized counts require complete traversal and current Paperless
+        permission checks. Recheck permissions before response and before a bulk action; if permissions change during
+        a traversal, cached authorization is invalid and an exact count or stable page cannot be guaranteed without
+        restarting or another approved consistency mechanism. Never substitute candidateCount for a public authorized
+        count.'
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchCandidatesRequest'
+            examples:
+              text-request:
+                value:
+                  mode: TEXT
+                  queryText: invoice
+                  limit: 50
+              title-request:
+                value:
+                  mode: TITLE
+                  queryText: bank statement
+                  limit: 25
+              advanced-request:
+                value:
+                  mode: ADVANCED
+                  queryText: tag:finance AND created:[2024-01-01 TO 2024-12-31]
+                  limit: 25
+              more-like-request:
+                value:
+                  mode: MORE_LIKE
+                  seedRootDocumentId: 42
+                  limit: 25
+      responses:
+        '200':
+          description: Successful internal response; all IDs and terms remain untrusted candidates.
+          headers:
+            X-Correlation-Id:
+              description: Echoes the request correlation ID.
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchCandidatesResponse'
+              examples:
+                empty-response:
+                  value:
+                    hits: []
+                    hasMore: false
+                    nextCursor: null
+                    candidateCount:
+                      value: 0
+                      relation: EXACT
+                page-response:
+                  value:
+                    hits:
+                    - rootDocumentId: 42
+                      candidateRank: 1
+                      score: 2.4
+                    - rootDocumentId: 73
+                      candidateRank: 2
+                      score: 1.8
+                    hasMore: true
+                    nextCursor: opaque-candidate-cursor
+                    candidateCount:
+                      value: 2
+                      relation: AT_LEAST
+        '400':
+          description: INVALID_MODE, INVALID_QUERY, QUERY_TOO_LONG, INVALID_DATE, INVALID_NUMBER or INVALID_CURSOR.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: INVALID_DATE
+                message: Invalid date value for created.
+                retryable: false
+                correlationId: 16c915c4-fc7a-41cf-95dd-5c8768765510
+        '401':
+          description: Internal client authentication failed; not a document authorization decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Internal client is forbidden; not a document authorization decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: 'CURSOR_EXPIRED: the cursor or suggestion session expired; restart the affected traversal
+            and repeat authorization and freshness checks.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: CURSOR_EXPIRED
+                message: The search cursor has expired.
+                retryable: false
+                correlationId: 16c915c4-fc7a-41cf-95dd-5c8768765510
+        '429':
+          description: OVERLOADED; retry only within a bounded deadline.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR; safe message and correlation ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: SERVICE_UNAVAILABLE; bounded retry may be appropriate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: TIMEOUT; bounded retry may be appropriate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/search/suggestions:
+    post:
+      operationId: SuggestTerms
+      summary: Enumerate candidate autocomplete terms
+      description: 'Enumerate every distinct prefix-matching term from a stable search snapshot in deterministic
+        lexical order, without filtering by stale permission snapshots. The first request omits sessionToken and
+        cursor; continuation repeats prefix and limit with both tokens. Response sessionToken and termToken are
+        opaque, caller-bound and valid until expiresAt. A termToken identifies a term within the same snapshot.
+        Enumerate all term pages before selecting the highest authorized frequencies. Internal terms and counts
+        must never be sent to end users before current Paperless authorization. Expiry returns 410. A term is only
+        a candidate: Paperless must verify both current visibility and that the term remains present in at least
+        one currently authoritative searchable field of a supporting root before returning it. Visibility alone
+        is insufficient. If any deadline, request or result budget prevents complete verification needed for the
+        selected public semantics, fail closed with an explicit error; do not return an unverified term or label
+        an incomplete count exact. Exact authorized-frequency ranking requires exhausting every term page and every
+        support page and can be expensive. Agreement on budgets, freshness and public error behavior remains open.'
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuggestTermsRequest'
+            examples:
+              suggestions-request:
+                value:
+                  prefix: invo
+                  limit: 10
+      responses:
+        '200':
+          description: Successful internal response; all IDs and terms remain untrusted candidates.
+          headers:
+            X-Correlation-Id:
+              description: Echoes the request correlation ID.
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuggestTermsResponse'
+              examples:
+                suggestions-response:
+                  value:
+                    sessionToken: opaque-session
+                    expiresAt: '2030-01-01T12:05:00Z'
+                    suggestions:
+                    - term: invoice
+                      termToken: opaque-term
+                    hasMore: false
+                    nextCursor: null
+        '400':
+          description: INVALID_QUERY or INVALID_CURSOR for an invalid prefix, request, continuation or session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Internal client authentication failed; not a document authorization decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Internal client is forbidden; not a document authorization decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: 'CURSOR_EXPIRED: the cursor or suggestion session expired; restart the affected traversal
+            and repeat authorization and freshness checks.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: CURSOR_EXPIRED
+                message: The search cursor has expired.
+                retryable: false
+                correlationId: 16c915c4-fc7a-41cf-95dd-5c8768765510
+        '429':
+          description: OVERLOADED; retry only within a bounded deadline.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR; safe message and correlation ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: SERVICE_UNAVAILABLE; bounded retry may be appropriate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: TIMEOUT; bounded retry may be appropriate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/search/suggestions/supporting-documents:
+    post:
+      operationId: GetSuggestionSupportingDocuments
+      summary: Enumerate supporting root documents for a candidate term
+      description: 'Auxiliary operation: enumerate every distinct root supporting a term in the referenced suggestion
+        snapshot, in ascending rootDocumentId order, without permission-based narrowing. Repeat sessionToken and
+        termToken with nextCursor until hasMore is false. Paperless checks each ID against current authoritative
+        permissions; a word is safe only if at least one supporting root remains visible. To reproduce authorized-frequency
+        ordering, count all currently authorized supporting roots per term and exhaust all term pages before applying
+        the public limit. No global frequency or index grant is an authorization decision. Fail closed on expiry,
+        timeout or incomplete validation. The snapshot can contain stale text, so privacy after content changes
+        requires further review. Paperless must additionally verify that the term is still present in the current
+        authoritative searchable projection of each supporting document counted, as well as its current visibility.
+        An index snapshot or permission check alone cannot establish current term presence. A proposed projection-revision
+        equality check is only sufficient if its monotonic revision covers every searchable field and changes to
+        the document or related-object membership that affect the searchable projection, and the comparison is current.
+        User and group permissions and membership are checked separately in Paperless; an indexed revision does not
+        establish current access. This mechanism is not yet implemented or approved. When the chosen
+        exact result cannot be established within time, request or result budgets, fail closed with an explicit
+        error, not a partial success presented as complete.'
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuggestionSupportRequest'
+            examples:
+              support-request:
+                value:
+                  sessionToken: opaque-session
+                  termToken: opaque-term
+                  limit: 100
+      responses:
+        '200':
+          description: Successful internal response; all IDs and terms remain untrusted candidates.
+          headers:
+            X-Correlation-Id:
+              description: Echoes the request correlation ID.
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuggestionSupportResponse'
+              examples:
+                support-response:
+                  value:
+                    rootDocumentIds:
+                    - 42
+                    - 73
+                    hasMore: true
+                    nextCursor: opaque-support-cursor
+        '400':
+          description: INVALID_QUERY or INVALID_CURSOR for an invalid term, session or continuation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Internal client authentication failed; not a document authorization decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Internal client is forbidden; not a document authorization decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: 'CURSOR_EXPIRED: the cursor or suggestion session expired; restart the affected traversal
+            and repeat authorization and freshness checks.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: CURSOR_EXPIRED
+                message: The search cursor has expired.
+                retryable: false
+                correlationId: 16c915c4-fc7a-41cf-95dd-5c8768765510
+        '429':
+          description: OVERLOADED; retry only within a bounded deadline.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR; safe message and correlation ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: SERVICE_UNAVAILABLE; bounded retry may be appropriate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: TIMEOUT; bounded retry may be appropriate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/search/highlights:
+    post:
+      operationId: GetHighlights
+      summary: Retrieve highlights for previously authorized roots
+      description: Authenticated internal callers only. Paperless must authorize every rootDocumentId for the current
+        user immediately before calling and recheck before rendering. Returns only requested IDs; missing or changed
+        index entries may be omitted. Fragments are untrusted and must be rendered safely. MORE_LIKE uses legacy
+        empty highlights; no MORE_LIKE highlighting request is defined. SearchCandidates and GetHighlights may read
+        different index states; an ID can disappear, stop matching or produce different fragments between calls.
+        Missing hits are not authorization decisions. Paperless rechecks current access and must verify fragment
+        freshness against authoritative content or an approved equivalent before display when stale text could disclose
+        removed content. Never interpret a highlight as authorization by Search Service. Snapshot coupling or a
+        proven revision mechanism remains an open design decision.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GetHighlightsRequest'
+            examples:
+              highlights-request:
+                value:
+                  mode: TEXT
+                  queryText: invoice
+                  rootDocumentIds:
+                  - 42
+                  - 73
+      responses:
+        '200':
+          description: Successful internal response; all IDs and terms remain untrusted candidates.
+          headers:
+            X-Correlation-Id:
+              description: Echoes the request correlation ID.
+              schema:
+                type: string
+                format: uuid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetHighlightsResponse'
+              examples:
+                highlights-response:
+                  value:
+                    hits:
+                    - rootDocumentId: 42
+                      highlights:
+                        content: Example <em>invoice</em> text
+                        notes: Review <em>invoice</em>
+        '400':
+          description: INVALID_MODE, INVALID_QUERY, QUERY_TOO_LONG, INVALID_DATE or INVALID_NUMBER for the highlight
+            query.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Internal client authentication failed; not a document authorization decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Internal client is forbidden; not a document authorization decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: OVERLOADED; retry only within a bounded deadline.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: INTERNAL_ERROR; safe message and correlation ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: SERVICE_UNAVAILABLE; bounded retry may be appropriate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: TIMEOUT; bounded retry may be appropriate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: true
+      description: Caller-generated UUID propagated end-to-end and echoed in error body; not duplicated in request
+        bodies.
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    RootDocumentId:
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 9223372036854775807
+      description: Paperless root document primary key as a positive JSON integer; no conversion to a string.
+    Sort:
+      type: object
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+          enum:
+          - RELEVANCE
+          - CREATED
+          - ADDED
+          - MODIFIED
+          - ARCHIVE_SERIAL_NUMBER
+          - PAGE_COUNT
+          - NUM_NOTES
+        direction:
+          type: string
+          enum:
+          - ASC
+          - DESC
+      required:
+      - field
+      - direction
+    TextCandidatesRequest:
+      description: >-
+        Plain textual search over the root title and effective content. Treat queryText as text rather than structured field syntax; preserve legacy token and substring behavior.
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          const: TEXT
+        queryText:
+          type: string
+          maxLength: 4096
+          description: Maximum 4096 Unicode code points, inclusive; may be empty to preserve legacy validation.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Provisional per-call limit; server may apply a lower documented limit.
+        cursor:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        sort:
+          $ref: '#/components/schemas/Sort'
+      required:
+      - mode
+      - queryText
+      - limit
+    TitleCandidatesRequest:
+      description: >-
+        Plain textual search restricted to the root title. Preserve legacy title matching, including supported substring behavior.
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          const: TITLE
+        queryText:
+          type: string
+          maxLength: 4096
+          description: Maximum 4096 Unicode code points, inclusive; may be empty to preserve legacy validation.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Provisional per-call limit; server may apply a lower documented limit.
+        cursor:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        sort:
+          $ref: '#/components/schemas/Sort'
+      required:
+      - mode
+      - queryText
+      - limit
+    AdvancedCandidatesRequest:
+      description: >-
+        Field-aware legacy query syntax, including supported Boolean, phrase, range and pattern behavior and the searchable fields and aliases listed in contract-design.md under Compatibility and ordering. Exact parser and ranking equivalence remains subject to characterization.
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          const: ADVANCED
+        queryText:
+          type: string
+          maxLength: 4096
+          description: Maximum 4096 Unicode code points, inclusive; may be empty to preserve legacy validation.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Provisional per-call limit; server may apply a lower documented limit.
+        cursor:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        sort:
+          $ref: '#/components/schemas/Sort'
+      required:
+      - mode
+      - queryText
+      - limit
+    MoreLikeCandidatesRequest:
+      description: >-
+        Find similar root documents and exclude seedRootDocumentId from candidates. Paperless must authorize the seed before calling. Exact similarity ranking remains subject to characterization.
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          const: MORE_LIKE
+        seedRootDocumentId:
+          $ref: '#/components/schemas/RootDocumentId'
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Provisional per-call limit; server may apply a lower documented limit.
+        cursor:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+      required:
+      - mode
+      - seedRootDocumentId
+      - limit
+    SearchCandidatesRequest:
+      oneOf:
+      - $ref: '#/components/schemas/TextCandidatesRequest'
+      - $ref: '#/components/schemas/TitleCandidatesRequest'
+      - $ref: '#/components/schemas/AdvancedCandidatesRequest'
+      - $ref: '#/components/schemas/MoreLikeCandidatesRequest'
+      discriminator:
+        propertyName: mode
+        mapping:
+          TEXT: '#/components/schemas/TextCandidatesRequest'
+          TITLE: '#/components/schemas/TitleCandidatesRequest'
+          ADVANCED: '#/components/schemas/AdvancedCandidatesRequest'
+          MORE_LIKE: '#/components/schemas/MoreLikeCandidatesRequest'
+    CandidateHit:
+      type: object
+      additionalProperties: false
+      properties:
+        rootDocumentId:
+          $ref: '#/components/schemas/RootDocumentId'
+        candidateRank:
+          type: integer
+          minimum: 1
+          description: Absolute one-based position in the complete stable candidate ordering for this traversal,
+            before authorization; continues across pages and is not final authorized rank.
+        score:
+          type: number
+          description: Optional relevance score; not directly comparable with legacy scores.
+      required:
+      - rootDocumentId
+      - candidateRank
+    CandidateCount:
+      type: object
+      additionalProperties: false
+      properties:
+        value:
+          type: integer
+          format: int64
+          minimum: 0
+        relation:
+          type: string
+          enum:
+          - EXACT
+          - AT_LEAST
+      required:
+      - value
+      - relation
+    SearchCandidatesResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/CandidateHit'
+        hasMore:
+          type: boolean
+        nextCursor:
+          oneOf:
+          - type: string
+            minLength: 1
+            maxLength: 4096
+            description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+          - type: 'null'
+        candidateCount:
+          $ref: '#/components/schemas/CandidateCount'
+          description: Pre-authorization candidate count only; never an authorized count.
+      required:
+      - hits
+      - hasMore
+      - nextCursor
+      allOf:
+      - if:
+          properties:
+            hasMore:
+              const: true
+          required:
+          - hasMore
+        then:
+          properties:
+            nextCursor:
+              type: string
+              minLength: 1
+              maxLength: 4096
+              description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        else:
+          properties:
+            nextCursor:
+              type: 'null'
+    SuggestTermsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        prefix:
+          type: string
+          maxLength: 4096
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Provisional per-call limit; server may apply a lower documented limit.
+        sessionToken:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        cursor:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+      required:
+      - prefix
+      - limit
+      dependentRequired:
+        cursor:
+        - sessionToken
+        sessionToken:
+        - cursor
+    TermSuggestion:
+      type: object
+      additionalProperties: false
+      properties:
+        term:
+          type: string
+          minLength: 1
+        termToken:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+      required:
+      - term
+      - termToken
+    SuggestTermsResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        sessionToken:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        expiresAt:
+          type: string
+          format: date-time
+        suggestions:
+          type: array
+          items:
+            $ref: '#/components/schemas/TermSuggestion'
+        hasMore:
+          type: boolean
+        nextCursor:
+          oneOf:
+          - type: string
+            minLength: 1
+            maxLength: 4096
+            description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+          - type: 'null'
+      required:
+      - sessionToken
+      - expiresAt
+      - suggestions
+      - hasMore
+      - nextCursor
+      allOf:
+      - if:
+          properties:
+            hasMore:
+              const: true
+          required:
+          - hasMore
+        then:
+          properties:
+            nextCursor:
+              type: string
+              minLength: 1
+              maxLength: 4096
+              description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        else:
+          properties:
+            nextCursor:
+              type: 'null'
+    SuggestionSupportRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        sessionToken:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        termToken:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Provisional per-call limit; server may apply a lower documented limit.
+        cursor:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+      required:
+      - sessionToken
+      - termToken
+      - limit
+    SuggestionSupportResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        rootDocumentIds:
+          type: array
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/RootDocumentId'
+        hasMore:
+          type: boolean
+        nextCursor:
+          oneOf:
+          - type: string
+            minLength: 1
+            maxLength: 4096
+            description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+          - type: 'null'
+      required:
+      - rootDocumentIds
+      - hasMore
+      - nextCursor
+      allOf:
+      - if:
+          properties:
+            hasMore:
+              const: true
+          required:
+          - hasMore
+        then:
+          properties:
+            nextCursor:
+              type: string
+              minLength: 1
+              maxLength: 4096
+              description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        else:
+          properties:
+            nextCursor:
+              type: 'null'
+    TextHighlightsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          const: TEXT
+        queryText:
+          type: string
+          maxLength: 4096
+          description: Maximum 4096 Unicode code points, inclusive; may be empty to preserve legacy validation.
+        rootDocumentIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/RootDocumentId'
+      required:
+      - mode
+      - queryText
+      - rootDocumentIds
+    TitleHighlightsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          const: TITLE
+        queryText:
+          type: string
+          maxLength: 4096
+          description: Maximum 4096 Unicode code points, inclusive; may be empty to preserve legacy validation.
+        rootDocumentIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/RootDocumentId'
+      required:
+      - mode
+      - queryText
+      - rootDocumentIds
+    AdvancedHighlightsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          const: ADVANCED
+        queryText:
+          type: string
+          maxLength: 4096
+          description: Maximum 4096 Unicode code points, inclusive; may be empty to preserve legacy validation.
+        rootDocumentIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/RootDocumentId'
+      required:
+      - mode
+      - queryText
+      - rootDocumentIds
+    GetHighlightsRequest:
+      oneOf:
+      - $ref: '#/components/schemas/TextHighlightsRequest'
+      - $ref: '#/components/schemas/TitleHighlightsRequest'
+      - $ref: '#/components/schemas/AdvancedHighlightsRequest'
+      discriminator:
+        propertyName: mode
+        mapping:
+          TEXT: '#/components/schemas/TextHighlightsRequest'
+          TITLE: '#/components/schemas/TitleHighlightsRequest'
+          ADVANCED: '#/components/schemas/AdvancedHighlightsRequest'
+    HighlightFields:
+      type: object
+      additionalProperties: false
+      properties:
+        content:
+          type: string
+        notes:
+          type: string
+      required: []
+    HighlightHit:
+      type: object
+      additionalProperties: false
+      properties:
+        rootDocumentId:
+          $ref: '#/components/schemas/RootDocumentId'
+        highlights:
+          $ref: '#/components/schemas/HighlightFields'
+      required:
+      - rootDocumentId
+      - highlights
+    GetHighlightsResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/HighlightHit'
+      required:
+      - hits
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          enum:
+          - INVALID_MODE
+          - INVALID_QUERY
+          - QUERY_TOO_LONG
+          - INVALID_DATE
+          - INVALID_NUMBER
+          - INVALID_CURSOR
+          - CURSOR_EXPIRED
+          - SERVICE_UNAVAILABLE
+          - TIMEOUT
+          - OVERLOADED
+          - UNAUTHENTICATED_SERVICE
+          - FORBIDDEN_SERVICE
+          - INTERNAL_ERROR
+        message:
+          type: string
+          description: Safe message without engine or private data.
+        retryable:
+          type: boolean
+        correlationId:
+          type: string
+          format: uuid
+        details:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+            required:
+            - message
+      required:
+      - code
+      - message
+      - retryable
+      - correlationId
+tags: []

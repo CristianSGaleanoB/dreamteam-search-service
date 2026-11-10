@@ -1,0 +1,12 @@
+{
+  "sessionToken": "opaque-session",
+  "expiresAt": "2030-01-01T12:05:00Z",
+  "suggestions": [
+    {
+      "term": "invoice",
+      "termToken": "opaque-term"
+    }
+  ],
+  "hasMore": false,
+  "nextCursor": null
+}
