@@ -1,0 +1,9 @@
+{
+  "eventId": "88105c5b-7036-4671-8c28-355e5106c5c0",
+  "eventType": "search.document-delete.v1",
+  "schemaVersion": "1.0",
+  "rootDocumentId": 42,
+  "revision": 0,
+  "occurredAt": "2025-02-16T12:01:00Z",
+  "correlationId": "16c915c4-fc7a-41cf-95dd-5c8768765510"
+}

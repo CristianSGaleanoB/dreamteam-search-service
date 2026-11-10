@@ -1,0 +1,6 @@
+{
+  "mode": "TEXT",
+  "queryText": "invoice",
+  "seedRootDocumentId": 42,
+  "limit": 10
+}

@@ -1,93 +1,213 @@
-# search-service
+# Search Service
 
+Search Service is the foundation for the document search microservice in the **Dream Team Software Development 6 Capstone**. The project incrementally extracts search capabilities from [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) into an independently deployable **ASP.NET Core (.NET 10)** service, with **OpenSearch** as the planned search engine.
 
+> **Current status — US-017 (initialization):** The service starts independently, exposes `GET /health`, has an xUnit integration test, builds as a Docker image, and has a GitLab CI pipeline.
 
-## Getting started
+## Architecture
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+The project follows a lightweight Clean Architecture approach with explicit dependencies:
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+- **SearchService.Api:** HTTP entry point, Controllers, application startup, health checks, and dependency injection composition root.
+- **SearchService.Application:** Future search and indexing use cases and their abstractions.
+- **SearchService.Domain:** Future search-domain concepts and rules, independent of external frameworks.
+- **SearchService.Infrastructure:** Future OpenSearch and messaging adapters.
 
-## Add your files
+### Project Dependencies Summary
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+- **SearchService.Api:** depends on SearchService.Application and SearchService.Infrastructure.
+- **SearchService.Application:** depends on SearchService.Domain.
+- **SearchService.Domain:** has no project references.
+- **SearchService.Infrastructure:** depends on SearchService.Application and SearchService.Domain.
 
+The API references Application and Infrastructure; Application references Domain; Infrastructure references Application and Domain. Domain has no project references. Some directories are deliberately empty and are retained using `.gitkeep` files; they reserve responsibility boundaries rather than providing functionality.
+
+### Integration boundaries (ADR US-011)
+
+**Paperless-ngx remains authoritative** for documents, OCR-derived content, metadata, users, groups, and final document authorization. The Search Service will own search-specific indexing and query execution, but it will **not** access Paperless's database directly or decide final document permissions.
+
+Planned integration paths:
+
+1. **Queries:** Paperless API → Search Anti-Corruption Layer (ACL) → Search Service via synchronous REST → OpenSearch. Search returns document candidates; Paperless applies final permission filtering and returns documents.
+2. **Index updates:** Paperless projects document changes into a Search-specific representation and propagates UPSERT/DELETE asynchronously to Search Service, which updates OpenSearch.
+
+The [proposed contract drafts](docs/interfaces/search/README.md) describe query and event interfaces for review. Neither path is implemented; the asynchronous transport remains undecided.
+
+## Repository structure
+
+```text
+search-service/
+├── .editorconfig
+├── .dockerignore
+├── .gitignore
+├── .gitlab-ci.yml
+├── Directory.Build.props
+├── Directory.Packages.props
+├── global.json
+├── SearchService.slnx
+├── Dockerfile
+├── README.md
+├── docs/interfaces/search/  # Proposed Search contracts and examples
+├── src/
+│   ├── SearchService.Api/
+│   │   ├── Controllers/
+│   │   ├── Extensions/
+│   │   ├── Properties/launchSettings.json
+│   │   ├── Program.cs
+│   │   ├── appsettings.json
+│   │   └── appsettings.Development.json
+│   ├── SearchService.Application/
+│   │   ├── Abstractions/
+│   │   ├── Search/
+│   │   └── Indexing/
+│   ├── SearchService.Domain/
+│   │   ├── Models/
+│   │   └── ValueObjects/
+│   └── SearchService.Infrastructure/
+│       ├── SearchEngine/
+│       ├── Messaging/
+│       └── DependencyInjection/
+└── tests/
+    └── SearchService.Api.Tests/
+        ├── Contracts/
+        └── HealthEndpointTests.cs
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/jala-university1/cohort-3/ES.CSSD-365.GA.T2.26.M2/SC/dreamteam/search-service.git
-git branch -M main
-git push -uf origin main
+
+Each project under `src/` and `tests/` has its own `.csproj`. The solution includes **four production projects and one test project**.
+
+## Prerequisites
+
+- **.NET 10 SDK** (see `global.json` for the SDK selection policy).
+- **Docker** to build and run the container.
+- Git for repository workflows.
+
+OpenSearch, Paperless-ngx, PostgreSQL, and a message broker are **not required** for initialization, local startup, health checks, or the current test suite.
+
+Verify the SDK:
+
+```bash
+dotnet --version
+dotnet --list-sdks
 ```
 
-## Integrate with your tools
+## Run locally
 
-* [Set up project integrations](https://gitlab.com/jala-university1/cohort-3/ES.CSSD-365.GA.T2.26.M2/SC/dreamteam/search-service/-/settings/integrations)
+From the repository root:
 
-## Collaborate with your team
+```bash
+dotnet restore SearchService.slnx
+dotnet build SearchService.slnx -c Release --no-restore
+dotnet run --project src/SearchService.Api --launch-profile http
+```
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+The `http` development launch profile listens at `http://localhost:8080`.
 
-## Test and Deploy
+From a second terminal:
 
-Use the built-in continuous integration in GitLab.
+```bash
+curl -i http://localhost:8080/health
+```
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+Expected result: HTTP **200 OK**, with the plain-text body `Healthy`. A request to `/` may return **404 Not Found** because no root endpoint is defined.
 
-***
+## Run with Docker
 
-# Editing this README
+Build from the repository root:
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+```bash
+docker build -t search-service:dev .
+```
 
-## Suggestions for a good README
+Run the image using host port **8082** and container port **8080**:
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+```bash
+docker run -d --name search-service -p 8082:8080 search-service:dev
+docker ps --filter name=search-service
+docker logs search-service
+curl -i http://localhost:8082/health
+```
 
-## Name
-Choose a self-explaining name for your project.
+Expected health response: HTTP **200 OK**, body `Healthy`.
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+Stop and remove the container:
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+```bash
+docker stop search-service
+docker rm search-service
+```
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+The Dockerfile uses an SDK build stage and a smaller ASP.NET Core runtime stage. The final container runs as the non-root `app` user.
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+## Configuration
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+ASP.NET Core loads the standard `appsettings.json` and environment-specific configuration (for example, `appsettings.Development.json`). Environment variables can override settings.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+| Setting                      | Purpose                              | Example                     |
+| ---------------------------- | ------------------------------------ | --------------------------- |
+| `ASPNETCORE_ENVIRONMENT`     | Runtime environment                  | `Development`, `Production` |
+| `ASPNETCORE_HTTP_PORTS`      | HTTP listening port (used in Docker) | `8080`                      |
+| `Logging__LogLevel__Default` | Override the default log level       | `Information`               |
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+The development launch profile configures `ASPNETCORE_ENVIRONMENT=Development` and `http://localhost:8080`. The Docker image defaults to Production and port 8080. **No OpenSearch URL, authentication secret, or messaging configuration is currently required.** Never commit credentials or real `.env` files.
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+## Health endpoint
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+| Method | Path      | Response               | External dependencies |
+| ------ | --------- | ---------------------- | --------------------- |
+| `GET`  | `/health` | `200 OK` and `Healthy` | None                  |
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+This is an **application liveness** check: it confirms the ASP.NET Core app is running, not that a future OpenSearch dependency is ready. Readiness/dependency checks may be added when external infrastructure is integrated.
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+## Tests and quality checks
 
-## License
-For open source projects, say how it is licensed.
+The test project uses **xUnit** and `Microsoft.AspNetCore.Mvc.Testing` / `WebApplicationFactory` to exercise the health endpoint in memory. Contract tests validate the proposed schemas and examples; they do not test a working search service. See the [contract README](docs/interfaces/search/README.md) for validation commands and current review limitations.
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+```bash
+dotnet restore SearchService.slnx
+dotnet build SearchService.slnx -c Release --no-restore
+dotnet test SearchService.slnx -c Release --no-restore
+dotnet format SearchService.slnx --verify-no-changes --no-restore
+```
+
+Formatting rules are defined in `.editorconfig`, common build settings in `Directory.Build.props`, and central NuGet package versions in `Directory.Packages.props`. Tests run without OpenSearch or Paperless.
+
+## GitLab CI
+
+The root `.gitlab-ci.yml` runs four sequential stages:
+
+| Stage     | Verification                                            |
+| --------- | ------------------------------------------------------- |
+| `restore` | Restore NuGet dependencies                              |
+| `build`   | Compile the solution in Release and verify formatting   |
+| `test`    | Execute xUnit tests                                     |
+| `docker`  | Build and inspect a Docker image using Docker-in-Docker |
+
+The current workflow supports push pipelines for `main`, `sprint-N` branches, and `feature/*` branches, as well as merge request pipelines. Push pipelines are suppressed when an MR pipeline should take precedence to avoid duplicates.
+
+The Docker job tags the image using the short commit SHA (for example, `search-service:<short-sha>`) but **does not push it to a container registry or deploy it**. Running Docker-in-Docker requires a compatible GitLab Runner; CI success does not imply the container was deployed.
+
+## Development workflow
+
+The intended team branch model for subsequent features is:
+
+```text
+main → sprint-N → feature/USXXX-description
+```
+
+Keep new implementation aligned with the responsibility boundaries above. Add interfaces, concrete adapters, and extra test projects when a real use case needs them rather than creating unused abstractions in advance. Record substantive architectural changes against **US-011** and in the team's `analysis-artifacts` repository.
+
+## Roadmap / not yet implemented
+
+- OpenSearch client connection, index mappings, and index lifecycle.
+- Search query endpoint and Paperless-compatible query translation.
+- Approval and implementation of the proposed SearchDocument and UPSERT/DELETE contracts.
+- Asynchronous indexing and full rebuild/recovery.
+- Paperless Search ACL integration and authoritative permission filtering.
+- Expanded search tests, observability, and deployment automation.
+
+## References
+
+- **US-017:** Initialize Search Microservice — foundation and infrastructure.
+- **US-010:** Search Microservice Extraction Analysis — legacy behavior and extraction boundaries.
+- **US-011:** ADR — Search Microservice Architecture and Integration Strategy.
+- **Dream Team `analysis-artifacts`:** project decisions and architectural diagrams.

@@ -1,0 +1,51 @@
+{
+  "eventId": "88105c5b-7036-4671-8c28-355e5106c5c0",
+  "eventType": "search.document-upsert.v1",
+  "schemaVersion": "1.0",
+  "rootDocumentId": 42,
+  "revision": 4,
+  "occurredAt": "2025-02-16T12:01:00Z",
+  "correlationId": "16c915c4-fc7a-41cf-95dd-5c8768765510",
+  "payload": {
+    "rootDocumentId": 42,
+    "revision": 4,
+    "effectiveContentVersionId": 73,
+    "effectiveContentVersionIndex": 1,
+    "title": "Sample invoice",
+    "effectiveContent": "Invoice 123. Total due 50.",
+    "originalFilename": "invoice.pdf",
+    "checksum": "sample-checksum",
+    "correspondent": "Sample supplier",
+    "documentType": "Invoice",
+    "storagePath": "Accounting",
+    "tags": [
+      "Finance"
+    ],
+    "notes": [
+      {
+        "text": "Review total",
+        "user": "alex"
+      },
+      {
+        "text": "",
+        "user": null
+      }
+    ],
+    "customFields": [
+      {
+        "name": "Reference",
+        "value": "INV-123"
+      },
+      {
+        "name": "Empty example",
+        "value": ""
+      }
+    ],
+    "archiveSerialNumber": 0,
+    "pageCount": 1,
+    "numNotes": 2,
+    "created": "2025-02-15",
+    "modified": "2025-02-16T12:00:00Z",
+    "added": "2025-02-15T10:00:00Z"
+  }
+}

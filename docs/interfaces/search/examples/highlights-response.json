@@ -1,0 +1,11 @@
+{
+  "hits": [
+    {
+      "rootDocumentId": 42,
+      "highlights": {
+        "content": "Example <em>invoice</em> text",
+        "notes": "Review <em>invoice</em>"
+      }
+    }
+  ]
+}

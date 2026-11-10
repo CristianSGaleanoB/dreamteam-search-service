@@ -1,0 +1,5 @@
+{
+  "mode": "ADVANCED",
+  "queryText": "tag:finance AND created:[2024-01-01 TO 2024-12-31]",
+  "limit": 25
+}

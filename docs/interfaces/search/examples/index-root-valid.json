@@ -1,0 +1,22 @@
+{
+  "rootDocumentId": 42,
+  "revision": 3,
+  "effectiveContentVersionId": null,
+  "effectiveContentVersionIndex": null,
+  "title": "Sample invoice",
+  "effectiveContent": "",
+  "originalFilename": null,
+  "checksum": "sample-checksum",
+  "correspondent": null,
+  "documentType": null,
+  "storagePath": null,
+  "tags": [],
+  "notes": [],
+  "customFields": [],
+  "archiveSerialNumber": null,
+  "pageCount": null,
+  "numNotes": 0,
+  "created": "2025-02-15",
+  "modified": "2025-02-16T12:00:00Z",
+  "added": "2025-02-15T10:00:00Z"
+}
