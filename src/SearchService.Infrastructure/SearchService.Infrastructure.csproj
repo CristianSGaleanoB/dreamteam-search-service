@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\SearchService.Application\SearchService.Application.csproj" />
     <ProjectReference Include="..\SearchService.Domain\SearchService.Domain.csproj" />
   </ItemGroup>
