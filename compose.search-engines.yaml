@@ -1,0 +1,30 @@
+services:
+  search-api:
+    build: .
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      SearchEngine__Provider: ${SEARCH_PROVIDER:-Elasticsearch}
+      SearchEngine__Endpoint: ${SEARCH_ENDPOINT:-http://elasticsearch:9200}
+    ports:
+      - "127.0.0.1:18082:8080"
+    profiles: [api]
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.0
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:19200:9200"
+    profiles: [elasticsearch]
+
+  opensearch:
+    image: opensearchproject/opensearch:2.19.7
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:19201:9200"
+    profiles: [opensearch]
