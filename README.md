@@ -21,7 +21,7 @@ Outside the `Development` environment, HTTPS and credentials are required. Crede
 
 `GET /health` and `GET /health/live` check that the process is running. `GET /health/ready` checks the configured engine and responds with 503 when the engine is unavailable, returns an error, times out, or does not match the selected provider. A healthy engine is not proof that an index exists or is ready.
 
-When no `SearchEngine` settings are provided, the service still starts and reports healthy liveness, while readiness returns 503. If any engine settings are provided, they are validated at startup.
+The host validates the effective settings before serving requests. A missing section, missing endpoint, unsupported provider, or invalid credential configuration prevents startup. When the endpoint and security settings are valid, omitting `Provider` selects Elasticsearch. Startup validation does not contact the engine. A temporary outage affects readiness while the configured host continues serving liveness.
 
 ### Local development (PowerShell)
 
@@ -50,6 +50,33 @@ dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~SearchEngi
 ```
 
 Unset variables cause the corresponding live tests to be reported as skipped. These local tests do not establish production TLS or authentication readiness.
+
+### Verify secure connectivity (PowerShell)
+
+Use an authorized test engine with Basic authentication enforced on `GET /`, a certificate valid for the endpoint hostname, and a chain already trusted by the test process. Use a dedicated test account permitted to read engine identity and to attempt one incorrect password. The development Compose profiles use plaintext HTTP. In a fresh PowerShell session, select the provider and supply the test credentials at the prompt:
+
+```powershell
+$env:SEARCH_TEST_SECURE_PROVIDER = 'Elasticsearch'  # Use OpenSearch for an OpenSearch test engine.
+$env:SEARCH_TEST_SECURE_ENDPOINT = Read-Host 'HTTPS URL of the test engine'
+$credential = Get-Credential
+try {
+    $env:SEARCH_TEST_SECURE_USERNAME = $credential.UserName
+    $env:SEARCH_TEST_SECURE_PASSWORD = $credential.GetNetworkCredential().Password
+    dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~Trusted_tls_engine_accepts_valid_credentials_and_rejects_invalid_credentials
+} finally {
+    Remove-Item Env:SEARCH_TEST_SECURE_USERNAME, Env:SEARCH_TEST_SECURE_PASSWORD, Env:SEARCH_TEST_SECURE_PROVIDER, Env:SEARCH_TEST_SECURE_ENDPOINT -ErrorAction SilentlyContinue
+    Remove-Variable credential
+}
+```
+
+The test starts a Production host for each credential pair and checks readiness against the same engine. It expects HTTP 200 with the supplied password and 503 with a generated incorrect password. An unset endpoint skips the test. To verify the other TLS and configuration cases independently, run:
+
+```powershell
+dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~Readiness_rejects_an_untrusted_tls_certificate
+dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~Production_rejects_unsecured_or_unauthenticated_connections
+```
+
+The first test requires permission to listen on loopback. It serves an ephemeral self-signed certificate and expects readiness 503 with zero HTTP requests reaching the handler. The second runs the Production options validator in memory and checks rejection of plaintext HTTP.
 
 ## Architecture
 
@@ -128,7 +155,7 @@ Each project under `src/` and `tests/` has its own `.csproj`. The solution inclu
 - **Docker** to build and run the container.
 - Git for repository workflows.
 
-OpenSearch, Paperless-ngx, PostgreSQL, and a message broker are **not required** for initialization, local startup, health checks, or the current test suite.
+Local startup and liveness require valid configuration. Successful readiness and the opt-in provider tests also require a reachable engine.
 
 Verify the SDK:
 
@@ -195,15 +222,14 @@ ASP.NET Core loads the standard `appsettings.json` and environment-specific conf
 | `ASPNETCORE_HTTP_PORTS`      | HTTP listening port (used in Docker) | `8080`                      |
 | `Logging__LogLevel__Default` | Override the default log level       | `Information`               |
 
-The development launch profile configures `ASPNETCORE_ENVIRONMENT=Development` and `http://localhost:8080`. The Docker image defaults to Production and port 8080. **No OpenSearch URL, authentication secret, or messaging configuration is currently required.** Never commit credentials or real `.env` files.
+The development launch profile configures `ASPNETCORE_ENVIRONMENT=Development` and `http://localhost:8080`. Development settings supply `http://localhost:9200` for the engine. The Docker image defaults to Production and port 8080. Supply an HTTPS engine endpoint and credentials when running in Production.
 
 ## Health endpoint
 
-| Method | Path      | Response               | External dependencies |
-| ------ | --------- | ---------------------- | --------------------- |
-| `GET`  | `/health` | `200 OK` and `Healthy` | None                  |
-
-This is an **application liveness** check: it confirms the ASP.NET Core app is running, not that a future OpenSearch dependency is ready. Readiness/dependency checks may be added when external infrastructure is integrated.
+| Method | Path | Healthy response | Dependency |
+| --- | --- | --- | --- |
+| GET | `/health`, `/health/live` | 200 Healthy | Process only |
+| GET | `/health/ready` | 200 Healthy | Selected engine connectivity and identity |
 
 ## Tests and quality checks
 
@@ -245,7 +271,7 @@ Keep new implementation aligned with the responsibility boundaries above. Add in
 
 ## Roadmap / not yet implemented
 
-- OpenSearch client connection, index mappings, and index lifecycle.
+- Index mappings and index lifecycle.
 - Search query endpoint and Paperless-compatible query translation.
 - Approval and implementation of the proposed SearchDocument and UPSERT/DELETE contracts.
 - Asynchronous indexing and full rebuild/recovery.

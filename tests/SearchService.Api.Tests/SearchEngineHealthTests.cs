@@ -6,32 +6,46 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace SearchService.Api.Tests;
 
 public class SearchEngineHealthTests
 {
-    [Fact]
-    public async Task Host_without_search_configuration_stays_live_but_is_not_ready()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Missing_endpoint_prevents_startup(bool partialSection)
     {
-        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.UseEnvironment("Production"));
-        using var client = factory.CreateClient();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Production");
+            builder.ConfigureAppConfiguration((_, config) =>
+            {
+                config.Sources.Clear();
+                if (partialSection)
+                {
+                    config.AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["SearchEngine:ApiKey"] = "synthetic-test-key",
+                    });
+                }
+            });
+        });
 
-        using var legacy = await client.GetAsync("/health");
-        using var live = await client.GetAsync("/health/live");
-        using var ready = await client.GetAsync("/health/ready");
-
-        Assert.Equal(HttpStatusCode.OK, legacy.StatusCode);
-        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, ready.StatusCode);
+        var error = Assert.Throws<OptionsValidationException>(() => factory.CreateClient());
+        Assert.Contains("SearchEngine:Endpoint", error.Message);
+        Assert.DoesNotContain("synthetic-test-key", error.ToString());
     }
 
     [Theory]
+    [InlineData(null, HttpStatusCode.ServiceUnavailable)]
     [InlineData(HttpStatusCode.OK, HttpStatusCode.OK)]
     [InlineData(HttpStatusCode.Unauthorized, HttpStatusCode.ServiceUnavailable)]
     [InlineData(HttpStatusCode.ServiceUnavailable, HttpStatusCode.ServiceUnavailable)]
-    public async Task Readiness_reflects_the_engine_while_liveness_stays_independent(HttpStatusCode engineStatus, HttpStatusCode expected)
+    public async Task Readiness_reflects_the_engine_while_liveness_stays_independent(HttpStatusCode? engineStatus, HttpStatusCode expected)
     {
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
             builder.ConfigureServices(services => services.AddHttpClient("SearchEngine")
@@ -132,12 +146,19 @@ public class SearchEngineHealthTests
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
         await using var engine = builder.Build();
-        engine.MapGet("/", () => "unexpected");
+        int requests = 0;
+        engine.MapGet("/", (Microsoft.AspNetCore.Http.HttpContext context) =>
+        {
+            Interlocked.Increment(ref requests);
+            context.Response.Headers["X-Elastic-Product"] = "Elasticsearch";
+            return "{}";
+        });
         await engine.StartAsync();
         var address = engine.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
 
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(host =>
         {
+            host.UseSetting("SearchEngine:Provider", "Elasticsearch");
             host.UseSetting("SearchEngine:Endpoint", address);
             host.UseSetting("SearchEngine:ApiKey", "test-key");
         });
@@ -145,12 +166,14 @@ public class SearchEngineHealthTests
         using var response = await client.GetAsync("/health/ready");
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(0, requests);
     }
 
-    private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler
+    private sealed class StatusHandler(HttpStatusCode? status) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(EngineResponse(status, "Elasticsearch"));
+            => status.HasValue ? Task.FromResult(EngineResponse(status.Value, "Elasticsearch"))
+                : throw new HttpRequestException("Simulated connection failure.");
     }
 
     private sealed class RecordingHandler(string provider, Action<HttpRequestMessage> record) : HttpMessageHandler
