@@ -1,8 +1,82 @@
 # Search Service
 
-Search Service is the foundation for the document search microservice in the **Dream Team Software Development 6 Capstone**. The project incrementally extracts search capabilities from [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) into an independently deployable **ASP.NET Core (.NET 10)** service, with **OpenSearch** as the planned search engine.
+Search Service is the foundation for the document search microservice in the **Dream Team Software Development 6 Capstone**. The project incrementally extracts search capabilities from [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) into an independently deployable **ASP.NET Core (.NET 10)** service. Elasticsearch is the default search engine; OpenSearch can be selected through configuration.
 
-> **Current status — US-017 (initialization):** The service starts independently, exposes `GET /health`, has an xUnit integration test, builds as a Docker image, and has a GitLab CI pipeline.
+> **Current status:** US-032 provides engine connectivity and readiness checks. Index management, indexing, query execution, and the ACL integration are not yet implemented.
+
+## Search engine connection
+
+The `SearchEngine` configuration section selects one engine per service instance. The HTTP transport is shared by future indexing and query adapters; it does not create or delete indices.
+
+| Environment variable | Meaning |
+| --- | --- |
+| `SearchEngine__Provider` | `Elasticsearch` (default) or `OpenSearch`. |
+| `SearchEngine__Endpoint` | Required absolute HTTP(S) endpoint; no credentials, query or fragment in the URL. |
+| `SearchEngine__Username` / `SearchEngine__Password` | Optional Basic authentication pair; inject both through a secret provider or environment. |
+| `SearchEngine__ApiKey` | Alternative API key; cannot be combined with Basic credentials. |
+| `SearchEngine__TimeoutSeconds` | Request deadline, 1–300 seconds; default 10. |
+| `SearchEngine__MaxResponseBytes` | Maximum buffered response, 1–16,777,216 bytes; default 1 MiB. |
+
+Outside the `Development` environment, HTTPS and credentials are required. Credentials always require HTTPS, including in development. TLS uses the operating system trust store; install the engine CA in the runtime trust store before starting the service. Never disable certificate validation or commit credentials. Requests cannot be redirected to a different origin; unsuccessful response bodies are discarded to avoid leaking engine diagnostics. The caller owns and must dispose the returned response.
+
+`GET /health` and `GET /health/live` check that the process is running. `GET /health/ready` checks the configured engine and responds with 503 when the engine is unavailable, returns an error, times out, or does not match the selected provider. A healthy engine is not proof that an index exists or is ready.
+
+The host validates the effective settings before serving requests. A missing section, missing endpoint, unsupported provider, or invalid credential configuration prevents startup. When the endpoint and security settings are valid, omitting `Provider` selects Elasticsearch. Startup validation does not contact the engine. A temporary outage affects readiness while the configured host continues serving liveness.
+
+### Local development (PowerShell)
+
+The compose file uses temporary, unauthenticated engines bound to localhost for development only. Never use this configuration in production. Docker downloads the engine images on first use.
+
+```powershell
+docker compose -f compose.search-engines.yaml --profile elasticsearch --profile api up -d --build
+curl.exe http://localhost:18082/health/live
+curl.exe http://localhost:18082/health/ready
+```
+
+For OpenSearch, set these variables before starting the `opensearch` and `api` profiles:
+
+```powershell
+$env:SEARCH_PROVIDER = 'OpenSearch'
+$env:SEARCH_ENDPOINT = 'http://opensearch:9200'
+docker compose -f compose.search-engines.yaml --profile opensearch --profile api up -d --build
+```
+
+Allow time for the engine to initialize; readiness returns 503 until it is available. To run the real-engine tests against the host ports while both engine profiles are running:
+
+```powershell
+$env:SEARCH_TEST_ELASTICSEARCH = 'http://127.0.0.1:19200/'
+$env:SEARCH_TEST_OPENSEARCH = 'http://127.0.0.1:19201/'
+dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~SearchEngineLiveIntegrationTests
+```
+
+Unset variables cause the corresponding live tests to be reported as skipped. These local tests do not establish production TLS or authentication readiness.
+
+### Verify secure connectivity (PowerShell)
+
+Use an authorized test engine with Basic authentication enforced on `GET /`, a certificate valid for the endpoint hostname, and a chain already trusted by the test process. Use a dedicated test account permitted to read engine identity and to attempt one incorrect password. The development Compose profiles use plaintext HTTP. In a fresh PowerShell session, select the provider and supply the test credentials at the prompt:
+
+```powershell
+$env:SEARCH_TEST_SECURE_PROVIDER = 'Elasticsearch'  # Use OpenSearch for an OpenSearch test engine.
+$env:SEARCH_TEST_SECURE_ENDPOINT = Read-Host 'HTTPS URL of the test engine'
+$credential = Get-Credential
+try {
+    $env:SEARCH_TEST_SECURE_USERNAME = $credential.UserName
+    $env:SEARCH_TEST_SECURE_PASSWORD = $credential.GetNetworkCredential().Password
+    dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~Trusted_tls_engine_accepts_valid_credentials_and_rejects_invalid_credentials
+} finally {
+    Remove-Item Env:SEARCH_TEST_SECURE_USERNAME, Env:SEARCH_TEST_SECURE_PASSWORD, Env:SEARCH_TEST_SECURE_PROVIDER, Env:SEARCH_TEST_SECURE_ENDPOINT -ErrorAction SilentlyContinue
+    Remove-Variable credential
+}
+```
+
+The test starts a Production host for each credential pair and checks readiness against the same engine. It expects HTTP 200 with the supplied password and 503 with a generated incorrect password. An unset endpoint skips the test. To verify the other TLS and configuration cases independently, run:
+
+```powershell
+dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~Readiness_rejects_an_untrusted_tls_certificate
+dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~Production_rejects_unsecured_or_unauthenticated_connections
+```
+
+The first test requires permission to listen on loopback. It serves an ephemeral self-signed certificate and expects readiness 503 with zero HTTP requests reaching the handler. The second runs the Production options validator in memory and checks rejection of plaintext HTTP.
 
 ## Architecture
 
@@ -11,7 +85,7 @@ The project follows a lightweight Clean Architecture approach with explicit depe
 - **SearchService.Api:** HTTP entry point, Controllers, application startup, health checks, and dependency injection composition root.
 - **SearchService.Application:** Future search and indexing use cases and their abstractions.
 - **SearchService.Domain:** Future search-domain concepts and rules, independent of external frameworks.
-- **SearchService.Infrastructure:** Future OpenSearch and messaging adapters.
+- **SearchService.Infrastructure:** Search engine connectivity and future indexing, query, and messaging adapters.
 
 ### Project Dependencies Summary
 
@@ -28,8 +102,8 @@ The API references Application and Infrastructure; Application references Domain
 
 Planned integration paths:
 
-1. **Queries:** Paperless API → Search Anti-Corruption Layer (ACL) → Search Service via synchronous REST → OpenSearch. Search returns document candidates; Paperless applies final permission filtering and returns documents.
-2. **Index updates:** Paperless projects document changes into a Search-specific representation and propagates UPSERT/DELETE asynchronously to Search Service, which updates OpenSearch.
+1. **Queries:** Paperless API → Search Anti-Corruption Layer (ACL) → Search Service via synchronous REST → selected search engine. Search returns document candidates; Paperless applies final permission filtering and returns documents.
+2. **Index updates:** Paperless projects document changes into a Search-specific representation and propagates UPSERT/DELETE asynchronously to Search Service, which updates its index.
 
 The [proposed contract drafts](docs/interfaces/search/README.md) describe query and event interfaces for review. Neither path is implemented; the asynchronous transport remains undecided.
 
@@ -81,7 +155,7 @@ Each project under `src/` and `tests/` has its own `.csproj`. The solution inclu
 - **Docker** to build and run the container.
 - Git for repository workflows.
 
-OpenSearch, Paperless-ngx, PostgreSQL, and a message broker are **not required** for initialization, local startup, health checks, or the current test suite.
+Local startup and liveness require valid configuration. Successful readiness and the opt-in provider tests also require a reachable engine.
 
 Verify the SDK:
 
@@ -121,7 +195,7 @@ docker build -t search-service:dev .
 Run the image using host port **8082** and container port **8080**:
 
 ```bash
-docker run -d --name search-service -p 8082:8080 search-service:dev
+docker run -d --name search-service -p 8082:8080 -e ASPNETCORE_ENVIRONMENT=Development -e SearchEngine__Endpoint=http://host.docker.internal:19200 search-service:dev
 docker ps --filter name=search-service
 docker logs search-service
 curl -i http://localhost:8082/health
@@ -148,15 +222,14 @@ ASP.NET Core loads the standard `appsettings.json` and environment-specific conf
 | `ASPNETCORE_HTTP_PORTS`      | HTTP listening port (used in Docker) | `8080`                      |
 | `Logging__LogLevel__Default` | Override the default log level       | `Information`               |
 
-The development launch profile configures `ASPNETCORE_ENVIRONMENT=Development` and `http://localhost:8080`. The Docker image defaults to Production and port 8080. **No OpenSearch URL, authentication secret, or messaging configuration is currently required.** Never commit credentials or real `.env` files.
+The development launch profile configures `ASPNETCORE_ENVIRONMENT=Development` and `http://localhost:8080`. Development settings supply `http://localhost:9200` for the engine. The Docker image defaults to Production and port 8080. Supply an HTTPS engine endpoint and credentials when running in Production.
 
 ## Health endpoint
 
-| Method | Path      | Response               | External dependencies |
-| ------ | --------- | ---------------------- | --------------------- |
-| `GET`  | `/health` | `200 OK` and `Healthy` | None                  |
-
-This is an **application liveness** check: it confirms the ASP.NET Core app is running, not that a future OpenSearch dependency is ready. Readiness/dependency checks may be added when external infrastructure is integrated.
+| Method | Path | Healthy response | Dependency |
+| --- | --- | --- | --- |
+| GET | `/health`, `/health/live` | 200 Healthy | Process only |
+| GET | `/health/ready` | 200 Healthy | Selected engine connectivity and identity |
 
 ## Tests and quality checks
 
@@ -198,7 +271,7 @@ Keep new implementation aligned with the responsibility boundaries above. Add in
 
 ## Roadmap / not yet implemented
 
-- OpenSearch client connection, index mappings, and index lifecycle.
+- Index mappings and index lifecycle.
 - Search query endpoint and Paperless-compatible query translation.
 - Approval and implementation of the proposed SearchDocument and UPSERT/DELETE contracts.
 - Asynchronous indexing and full rebuild/recovery.
