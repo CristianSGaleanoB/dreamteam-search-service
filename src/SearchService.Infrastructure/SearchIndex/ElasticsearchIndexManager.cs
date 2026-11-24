@@ -1,0 +1,446 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using SearchService.Infrastructure.SearchEngine;
+
+namespace SearchService.Infrastructure.SearchIndex;
+
+public sealed class SearchIndexException(string message) : Exception(message);
+
+public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport transport, string? searchLanguage = null)
+{
+    private const string GuardPrefix = "paperless-search-guard-";
+    private const string RoleGuardPrefix = "paperless-search-role-guard-";
+    private const string ReadRoleIndex = ".paperless-search-role-read";
+    private const string WriteRoleIndex = ".paperless-search-role-write";
+
+    /// <summary>Initializes or validates an index using atomic alias publication.</summary>
+    public Task InitializeAsync(string index, string readAlias, string writeAlias, CancellationToken cancellationToken)
+    {
+        ValidateName(readAlias);
+        ValidateName(writeAlias);
+        if (readAlias == writeAlias || index == readAlias || index == writeAlias
+            || IsReservedAlias(readAlias) || IsReservedAlias(writeAlias))
+        {
+            throw new ArgumentException("Index and alias names must be distinct and cannot use the reserved guard prefix.");
+        }
+        return EnsureAsync(index, readAlias, writeAlias, cancellationToken);
+    }
+
+    private static bool IsReservedAlias(string alias)
+        => alias.StartsWith(GuardPrefix, StringComparison.Ordinal) || alias.StartsWith(RoleGuardPrefix, StringComparison.Ordinal);
+
+    private static string GuardName(string alias)
+        => GuardPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(alias)));
+
+    private static string RoleGuardName(string alias)
+        => RoleGuardPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(alias)));
+
+    public Task PrepareGenerationAsync(string index, CancellationToken cancellationToken)
+        => EnsureAsync(index, null, null, cancellationToken);
+
+    private async Task EnsureAsync(string index, string? readAlias, string? writeAlias, CancellationToken cancellationToken)
+    {
+        ValidateName(index);
+        if (IsReservedAlias(index) || index == ReadRoleIndex || index == WriteRoleIndex)
+        {
+            throw new ArgumentException("The guard prefix is reserved.");
+        }
+        using var current = await SendAsync(HttpMethod.Get, $"/{index}", null, cancellationToken);
+        if (current.StatusCode == HttpStatusCode.OK)
+        {
+            await ValidateExistingAsync(current, index, cancellationToken);
+            await EnsureIndexReadyAsync(index, cancellationToken);
+            if (readAlias is not null && writeAlias is not null)
+            {
+                await EnsureAliasesAsync(index, readAlias, writeAlias, cancellationToken);
+            }
+            return;
+        }
+
+        if (current.StatusCode != HttpStatusCode.NotFound)
+        {
+            throw new SearchIndexException("Unable to inspect the search index.");
+        }
+
+        if (readAlias is not null && writeAlias is not null)
+        {
+            foreach (var alias in new[] { readAlias, writeAlias })
+            {
+                using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
+                if (response.StatusCode != HttpStatusCode.NotFound)
+                {
+                    throw new SearchIndexException("Search aliases already exist or could not be inspected.");
+                }
+            }
+        }
+
+        var body = SearchIndexDefinition.Create(searchLanguage);
+        await EnsureTemplatesHaveNoAliasesAsync(index, cancellationToken);
+        using var created = await SendAsync(HttpMethod.Put, $"/{index}", body, cancellationToken);
+        if (!created.IsSuccessStatusCode)
+        {
+            throw new SearchIndexException("Unable to create the search index.");
+        }
+
+        try
+        {
+            var result = JsonNode.Parse(await created.Content.ReadAsStringAsync(cancellationToken));
+            if (result?["acknowledged"]?.GetValue<bool>() != true)
+            {
+                throw new SearchIndexException("Index creation was not acknowledged; inspect the index before retrying.");
+            }
+            if (result["shards_acknowledged"]?.GetValue<bool>() != true)
+            {
+                throw new SearchIndexException("Index shards are not ready; inspect the index before retrying.");
+            }
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Index creation returned an invalid response; inspect the index before retrying.");
+        }
+
+        using var confirmed = await SendAsync(HttpMethod.Get, $"/{index}", null, cancellationToken);
+        if (confirmed.StatusCode != HttpStatusCode.OK)
+        {
+            throw new SearchIndexException("Unable to confirm the search index.");
+        }
+
+        await ValidateExistingAsync(confirmed, index, cancellationToken);
+        await EnsureIndexReadyAsync(index, cancellationToken);
+        if (readAlias is not null && writeAlias is not null)
+        {
+            await EnsureAliasesAsync(index, readAlias, writeAlias, cancellationToken);
+        }
+    }
+
+    private async Task EnsureIndexReadyAsync(string index, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"/_cluster/health/{index}", null, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SearchIndexException("Unable to inspect index shard health.");
+        }
+
+        try
+        {
+            var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+            var status = body?["status"]?.GetValue<string>();
+            if (status is not ("green" or "yellow") || body?["timed_out"]?.GetValue<bool>() != false)
+            {
+                throw new SearchIndexException("Search index shards are not ready.");
+            }
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Unable to inspect index shard health.");
+        }
+    }
+
+    private async Task EnsureAliasesAsync(string index, string readAlias, string writeAlias, CancellationToken cancellationToken)
+    {
+        using var read = await SendAsync(HttpMethod.Get, $"/_alias/{readAlias}", null, cancellationToken);
+        using var write = await SendAsync(HttpMethod.Get, $"/_alias/{writeAlias}", null, cancellationToken);
+        var missing = read.StatusCode == HttpStatusCode.NotFound && write.StatusCode == HttpStatusCode.NotFound;
+        if (!missing && (read.StatusCode != HttpStatusCode.OK || write.StatusCode != HttpStatusCode.OK))
+        {
+            throw new SearchIndexException("Search aliases have an incompatible state.");
+        }
+        if (!missing)
+        {
+            await ValidateAliasAsync(index, readAlias, false, cancellationToken);
+            await ValidateAliasAsync(index, writeAlias, true, cancellationToken);
+        }
+
+        await EnsureRoleIndexAsync(ReadRoleIndex, "read", cancellationToken);
+        await EnsureRoleIndexAsync(WriteRoleIndex, "write", cancellationToken);
+        if (!missing)
+        {
+            var guards = new[]
+            {
+                (index, GuardName(readAlias)), (index, GuardName(writeAlias)),
+                (ReadRoleIndex, RoleGuardName(readAlias)), (WriteRoleIndex, RoleGuardName(writeAlias)),
+            };
+            var complete = true;
+            foreach (var (guardIndex, guardAlias) in guards)
+            {
+                using var guard = await SendAsync(HttpMethod.Get, $"/_alias/{guardAlias}", null, cancellationToken);
+                if (guard.StatusCode == HttpStatusCode.NotFound) { complete = false; }
+                else if (guard.StatusCode != HttpStatusCode.OK) { throw new SearchIndexException("Unable to inspect search alias guards."); }
+                else { await ValidateAliasAsync(guardIndex, guardAlias, true, cancellationToken); }
+            }
+            if (complete) { return; }
+        }
+        var actions = new JsonArray();
+        if (missing)
+        {
+            actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = index, ["alias"] = readAlias, ["is_write_index"] = false } });
+            actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = index, ["alias"] = writeAlias, ["is_write_index"] = true } });
+        }
+        foreach (var alias in new[] { readAlias, writeAlias })
+        {
+            actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = index, ["alias"] = GuardName(alias), ["is_write_index"] = true } });
+        }
+        actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = ReadRoleIndex, ["alias"] = RoleGuardName(readAlias), ["is_write_index"] = true } });
+        actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = WriteRoleIndex, ["alias"] = RoleGuardName(writeAlias), ["is_write_index"] = true } });
+        using var result = await SendAsync(HttpMethod.Post, "/_aliases", new JsonObject { ["actions"] = actions }, cancellationToken);
+        if (!result.IsSuccessStatusCode)
+        {
+            throw new SearchIndexException("Unable to initialize search aliases; inspect aliases before retrying.");
+        }
+        try
+        {
+            var body = JsonNode.Parse(await result.Content.ReadAsStringAsync(cancellationToken));
+            if (body?["acknowledged"]?.GetValue<bool>() != true || body?["errors"]?.GetValue<bool>() == true)
+            {
+                throw new SearchIndexException("Alias initialization was not acknowledged; inspect aliases before retrying.");
+            }
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Alias initialization returned an invalid response; inspect aliases before retrying.");
+        }
+        await ValidateAliasAsync(index, readAlias, false, cancellationToken);
+        await ValidateAliasAsync(index, writeAlias, true, cancellationToken);
+        await ValidateAliasAsync(index, GuardName(readAlias), true, cancellationToken);
+        await ValidateAliasAsync(index, GuardName(writeAlias), true, cancellationToken);
+        await ValidateAliasAsync(ReadRoleIndex, RoleGuardName(readAlias), true, cancellationToken);
+        await ValidateAliasAsync(WriteRoleIndex, RoleGuardName(writeAlias), true, cancellationToken);
+    }
+
+    private async Task EnsureRoleIndexAsync(string index, string role, CancellationToken cancellationToken)
+    {
+        using var existing = await SendAsync(HttpMethod.Get, $"/{index}", null, cancellationToken);
+        if (existing.StatusCode == HttpStatusCode.NotFound)
+        {
+            await EnsureTemplatesHaveNoAliasesAsync(index, cancellationToken);
+            var body = new JsonObject
+            {
+                ["settings"] = new JsonObject { ["index.hidden"] = true, ["number_of_shards"] = 1, ["number_of_replicas"] = 0 },
+                ["mappings"] = new JsonObject { ["_meta"] = new JsonObject { ["paperless_search_role"] = role } },
+            };
+            using var created = await SendAsync(HttpMethod.Put, $"/{index}", body, cancellationToken);
+            if (!created.IsSuccessStatusCode && created.StatusCode != HttpStatusCode.BadRequest)
+            {
+                throw new SearchIndexException("Unable to prepare the internal alias role index.");
+            }
+        }
+        else if (existing.StatusCode != HttpStatusCode.OK)
+        {
+            throw new SearchIndexException("Unable to inspect the internal alias role index.");
+        }
+        using var confirmed = await SendAsync(HttpMethod.Get, $"/{index}", null, cancellationToken);
+        if (!confirmed.IsSuccessStatusCode)
+        {
+            throw new SearchIndexException("Unable to confirm the internal alias role index.");
+        }
+        try
+        {
+            var body = JsonNode.Parse(await confirmed.Content.ReadAsStringAsync(cancellationToken));
+            if (body?[index]?["mappings"]?["_meta"]?["paperless_search_role"]?.GetValue<string>() != role)
+            {
+                throw new SearchIndexException("Internal alias role index has incompatible metadata.");
+            }
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Unable to inspect the internal alias role index.");
+        }
+    }
+
+    private async Task ValidateAliasAsync(string index, string alias, bool isWriteIndex, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SearchIndexException("Unable to inspect search aliases.");
+        }
+
+        try
+        {
+            var indices = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?.AsObject();
+            var definition = indices?[index]?["aliases"]?[alias];
+            if (indices is null || indices.Count != 1 || definition?["is_write_index"]?.GetValue<bool>() != isWriteIndex
+                || definition?["filter"] is not null || definition?["routing"] is not null
+                || definition?["search_routing"] is not null || definition?["index_routing"] is not null)
+            {
+                throw new SearchIndexException("Search alias points to an unexpected index.");
+            }
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Unable to inspect search aliases.");
+        }
+    }
+
+    private async Task ValidateExistingAsync(HttpResponseMessage response, string index, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var existing = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?[index];
+            var required = SearchIndexDefinition.Create(searchLanguage);
+            var blocks = existing?["settings"]?["index"]?["blocks"];
+            if (new[] { "read", "write", "read_only", "read_only_allow_delete", "metadata" }.Any(name =>
+                string.Equals(blocks?[name]?.ToString(), "true", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new SearchIndexException("Search index is blocked for writing; remove the block before retrying.");
+            }
+            if (existing is null
+                || !Contains(existing["mappings"], required["mappings"])
+                || existing["mappings"]?["_source"]?["enabled"]?.GetValue<bool>() == false
+                || existing["mappings"]?["_source"]?["mode"] is not null
+                    && existing["mappings"]?["_source"]?["mode"]?.ToString() != "stored"
+                || existing["mappings"]?["_source"]?["includes"] is not null
+                || existing["mappings"]?["_source"]?["excludes"] is not null
+                || !RequiredFieldsAreIndexed(existing["mappings"]?["properties"], required["mappings"]?["properties"])
+                || !AnalysisMatches(existing["settings"]?["index"]?["analysis"], required["settings"]?["analysis"]))
+            {
+                throw new SearchIndexException("Existing search index has incompatible mappings.");
+            }
+
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Unable to inspect the search index.");
+        }
+    }
+
+    // Reject unknown settings on the components we use, while allowing unrelated
+    // analysis components elsewhere in the index.
+    private static bool AnalysisMatches(JsonNode? actual, JsonNode? required)
+    {
+        if (actual is not JsonObject actualGroups || required is not JsonObject requiredGroups)
+        {
+            return false;
+        }
+
+        foreach (var group in requiredGroups)
+        {
+            if (group.Value is not JsonObject requiredComponents || actualGroups[group.Key] is not JsonObject actualComponents)
+            {
+                return false;
+            }
+
+            foreach (var component in requiredComponents)
+            {
+                if (!ExactComponent(actualComponents[component.Key], component.Value))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static bool ExactComponent(JsonNode? actual, JsonNode? required)
+    {
+        if (required is JsonObject expected)
+        {
+            return actual is JsonObject observed && observed.Count == expected.Count
+                && expected.All(item => observed.TryGetPropertyValue(item.Key, out var value) && ExactComponent(value, item.Value));
+        }
+        if (required is JsonArray array)
+        {
+            return actual is JsonArray observed && observed.Count == array.Count
+                && array.Select((item, index) => ExactComponent(observed[index], item)).All(match => match);
+        }
+        return Contains(actual, required);
+    }
+
+    private static bool RequiredFieldsAreIndexed(JsonNode? actual, JsonNode? required)
+    {
+        if (actual is not JsonObject actualFields || required is not JsonObject requiredFields)
+        {
+            return false;
+        }
+
+        foreach (var field in requiredFields)
+        {
+            var mapping = actualFields[field.Key];
+            if (mapping?["index"]?.GetValue<bool>() == false || mapping?["enabled"]?.GetValue<bool>() == false)
+            {
+                return false;
+            }
+
+            var type = field.Value?["type"]?.GetValue<string>();
+            if (type is "long" or "date" or "keyword")
+            {
+                if (mapping?["doc_values"]?.GetValue<bool>() == false
+                    || mapping?["null_value"] is not null || mapping?["ignore_malformed"]?.GetValue<bool>() == true
+                    || mapping?["ignore_above"] is not null || mapping?["normalizer"] is not null)
+                {
+                    return false;
+                }
+            }
+            if (type == "text")
+            {
+                var options = mapping?["index_options"]?.GetValue<string>();
+                if (options is not (null or "positions" or "offsets")
+                    || mapping?["search_analyzer"] is not null && mapping["search_analyzer"]?.ToString() != field.Value?["analyzer"]?.ToString()
+                    || mapping?["search_quote_analyzer"] is not null && mapping["search_quote_analyzer"]?.ToString() != field.Value?["analyzer"]?.ToString())
+                {
+                    return false;
+                }
+            }
+            if (type == "date" && mapping?["format"] is not null
+                && mapping["format"]?.ToString() != "strict_date_optional_time||epoch_millis")
+            {
+                return false;
+            }
+
+            if (field.Value?["properties"] is not null
+                && !RequiredFieldsAreIndexed(mapping?["properties"], field.Value["properties"]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool Contains(JsonNode? actual, JsonNode? required)
+    {
+        if (required is JsonObject fields)
+        {
+            return actual is JsonObject actualFields && fields.All(field => actualFields.TryGetPropertyValue(field.Key, out var value) && Contains(value, field.Value));
+        }
+
+        if (required is JsonArray items)
+        {
+            return actual is JsonArray actualItems && actualItems.Count == items.Count
+                && items.Select((item, index) => Contains(actualItems[index], item)).All(match => match);
+        }
+
+        if (required is JsonValue && actual is JsonValue)
+        {
+            return string.Equals(actual.ToString(), required.ToString(), StringComparison.Ordinal);
+        }
+
+        return JsonNode.DeepEquals(actual, required);
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, JsonObject? body, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(method, path.TrimStart('/'));
+        if (body is not null)
+        {
+            request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+        }
+
+        return await transport.SendAsync(request, cancellationToken);
+    }
+
+    private static void ValidateName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || !IndexName().IsMatch(name))
+        {
+            throw new ArgumentException("Invalid Elasticsearch index or alias name.", nameof(name));
+        }
+    }
+
+    [GeneratedRegex("^[a-z0-9][a-z0-9._-]*$", RegexOptions.CultureInvariant)]
+    private static partial Regex IndexName();
+}

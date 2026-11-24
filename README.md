@@ -2,11 +2,52 @@
 
 Search Service is the foundation for the document search microservice in the **Dream Team Software Development 6 Capstone**. The project incrementally extracts search capabilities from [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) into an independently deployable **ASP.NET Core (.NET 10)** service. Elasticsearch is the default search engine; OpenSearch can be selected through configuration.
 
-> **Current status:** US-032 provides engine connectivity and readiness checks. Index management, indexing, query execution, and the ACL integration are not yet implemented.
+> **Current status:** US-032 provides engine connectivity and readiness checks. US-033 adds Elasticsearch and OpenSearch index preparation and validation. Document indexing, query execution, and the ACL integration are not yet implemented.
 
 ## Search engine connection
 
 The `SearchEngine` configuration section selects one engine per service instance. The HTTP transport is shared by future indexing and query adapters; it does not create or delete indices.
+
+The local Elasticsearch and OpenSearch images install the ICU analysis plugin for Unicode normalization. Every engine node used for index preparation must have the matching `analysis-icu` plugin installed. Index generation preparation creates a new empty index or validates an existing one; it does not populate documents or switch aliases.
+
+The index accepts the proposed canonical SearchDocument field names and retains the original snapshot in `_source`. Canonical numeric and text fields also populate the legacy-compatible physical fields used for lookup and numeric ordering. Null, empty, and missing values remain distinct in `_source`; engine `exists` queries alone do not distinguish all of them. The SearchDocument schema and query integration are still proposals, and future indexing and query adapters must honor the physical mapping. Schema, analyzer, and language versions are recorded in mapping metadata. Use a new index generation when these definitions change. A future vector mapping can be added in a new generation; lexical search does not require embeddings.
+
+To initialize OpenSearch locally, first start its image, then run the initializer without the Elasticsearch dependency:
+
+```sh
+docker compose -f compose.search-engines.yaml --profile opensearch up -d --build opensearch
+docker compose -f compose.search-engines.yaml --profile index-init run --rm --no-deps -e SearchEngine__Provider=OpenSearch -e SearchEngine__Endpoint=http://opensearch:9200 search-index-init
+```
+
+Wait for OpenSearch to accept requests before running the initializer. To prepare a separate generation without publishing or moving aliases, set `SearchIndex__Name` to the new name and run the application with `--prepare-search-index`. `--initialize-search-index` creates or validates the configured index and publishes aliases. Neither command populates a new generation or switches existing aliases.
+
+Before creating a generation or either hidden role index, the initializer calls `POST /_index_template/_simulate_index/{index}` and reads `GET /_template`, `GET /_index_template`, and `GET /_component_template`. Elasticsearch 8.19 and OpenSearch 2.19 simulate composable templates and their components. Their simulation returns an empty object when no composable template matches, even when legacy templates may match. The initializer therefore checks legacy templates separately and conservatively inspects every matching composable template and its referenced components. Any alias in a matching template is rejected, including aliases in lower-priority templates or templates that may not apply to a hidden index. Existing indices are validated without this preflight.
+
+The initialization role needs cluster privileges to simulate and read index and component templates as well as its existing index, health and alias permissions. Elasticsearch 8.19 requires `manage_index_templates` for simulation, which also permits template changes, so protect the initializer credentials and restrict their use. OpenSearch Security requires the corresponding simulation and read actions, including `indices:admin/index_template/simulate_index`, `indices:admin/index_template/get`, `indices:admin/template/get`, and `cluster:admin/component_template/get`; verify the effective role against the deployment. Denied access, unavailable APIs, invalid responses, missing referenced components and response-size limits stop creation. To diagnose a rejection, an authorized operator can run the four requests above for the exact index name and inspect matching patterns, component references and alias definitions. Check the legacy templates even when simulation is empty. Inspect `GET /_alias/{alias}` and `GET /{index}` for any existing target before retrying. Resolve the template conflict or permissions through the cluster's normal change process, then rerun the same bootstrap command. The initializer never edits templates or deletes a generation.
+
+Simulation and template inspection are separate requests from index creation. A concurrent template change can therefore attach an alias after the checks. A supported deployment must dedicate a controlled namespace for generation names and both `.paperless-search-role-*` indices, restrict changes to all matching legacy, composable and component templates, and coordinate those changes outside bootstrap. The operator must keep the applicable definitions stable from preflight through creation. A shared cluster whose administrators can independently change matching templates during bootstrap is unsupported until this control is established.
+
+Initialization publishes the read and write aliases together with internal guard aliases in one engine alias update. Guards bind each public alias to both its generation and its read or write role. Two hidden internal role indices store these guards; initialization needs permission to create them and manage their aliases. Each guard has a single write index, so competing initializers that share an alias cannot publish different generations or reverse alias roles. If the initializer is interrupted before or after publication, rerun it with the same index and aliases: it checks the existing state before completing. Initializers do not delete or replace existing indices. Direct alias changes outside this initializer do not participate in this protection. Future generation switching must move the generation guard aliases in the same atomic update while retaining the role guards; this is outside US-033.
+
+For local development on one Docker daemon, initialize Elasticsearch with:
+
+```powershell
+docker compose -f compose.search-engines.yaml --profile elasticsearch --profile index-init up -d --build search-index-init
+$indexExitCode = docker wait paperless-search-index-initializer
+docker logs paperless-search-index-initializer
+if ($indexExitCode -ne "0") { throw "Search index initialization failed (exit code $indexExitCode)." }
+```
+
+On Linux and macOS with Docker Compose, run the same initializer with:
+
+```sh
+docker compose -f compose.search-engines.yaml --profile elasticsearch --profile index-init up -d --build search-index-init || exit 1
+index_exit_code=$(docker wait paperless-search-index-initializer) || exit 1
+docker logs paperless-search-index-initializer
+[ "$index_exit_code" = "0" ] || exit 1
+```
+
+The initializer exits after completion. Its fixed container name prevents another container with that same name from running on the same Docker daemon. The engine coordinates alias publication across Docker daemons using the same cluster. Direct engine operations can bypass this protection. An exit code of `0` indicates successful initialization. Set `SEARCH_INDEX_NAME`, `SEARCH_READ_ALIAS`, and `SEARCH_WRITE_ALIAS` to override the default names. Set `SearchIndex__Language` to the language configured in Paperless before starting Compose (for example, `es` or `en`); if omitted, stemming is disabled, which differs from a default Paperless installation that derives English from its OCR language. Check Paperless `PAPERLESS_SEARCH_LANGUAGE` and `PAPERLESS_OCR_LANGUAGE` and configure the equivalent language explicitly. Unsupported languages, including Greek and Tamil, fail explicitly. Changing the language requires a new index generation; an existing generation with different settings is rejected.
 
 | Environment variable | Meaning |
 | --- | --- |
@@ -49,7 +90,20 @@ $env:SEARCH_TEST_OPENSEARCH = 'http://127.0.0.1:19201/'
 dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~SearchEngineLiveIntegrationTests
 ```
 
-Unset variables cause the corresponding live tests to be reported as skipped. These local tests do not establish production TLS or authentication readiness.
+To exercise the shared canonical projection scenarios against both engines with the ICU plugin, run:
+
+```powershell
+$env:US033_TEST_ELASTICSEARCH = 'http://127.0.0.1:19200/'
+$env:US033_TEST_OPENSEARCH = 'http://127.0.0.1:19201/'
+dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~SearchIndexProviderCompatibilityTests
+dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~SearchIndexLiveTests
+$env:US033_TEST_ELASTICSEARCH = $env:US033_TEST_OPENSEARCH
+$env:US033_TEST_PROVIDER = 'OpenSearch'
+dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~SearchIndexLiveTests
+Remove-Item Env:US033_TEST_ELASTICSEARCH, Env:US033_TEST_OPENSEARCH, Env:US033_TEST_PROVIDER
+```
+
+These tests use temporary index names and clean them up. The analyzer fixtures compare representative behavior with Paperless, not every possible language or token. Unset variables cause the corresponding live tests to be reported as skipped. These local tests do not establish production TLS or authentication readiness.
 
 ### Verify secure connectivity (PowerShell)
 
@@ -231,6 +285,8 @@ The development launch profile configures `ASPNETCORE_ENVIRONMENT=Development` a
 | GET | `/health`, `/health/live` | 200 Healthy | Process only |
 | GET | `/health/ready` | 200 Healthy | Selected engine connectivity and identity |
 
+Readiness does not verify that an index has been initialized.
+
 ## Tests and quality checks
 
 The test project uses **xUnit** and `Microsoft.AspNetCore.Mvc.Testing` / `WebApplicationFactory` to exercise the health endpoint in memory. Contract tests validate the proposed schemas and examples; they do not test a working search service. See the [contract README](docs/interfaces/search/README.md) for validation commands and current review limitations.
@@ -271,7 +327,6 @@ Keep new implementation aligned with the responsibility boundaries above. Add in
 
 ## Roadmap / not yet implemented
 
-- Index mappings and index lifecycle.
 - Search query endpoint and Paperless-compatible query translation.
 - Approval and implementation of the proposed SearchDocument and UPSERT/DELETE contracts.
 - Asynchronous indexing and full rebuild/recovery.

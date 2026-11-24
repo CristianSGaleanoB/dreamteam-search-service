@@ -1,13 +1,58 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using SearchService.Infrastructure.SearchEngine;
+using SearchService.Infrastructure.SearchIndex;
 
-var builder = WebApplication.CreateBuilder(args);
+var initializeIndex = args.Length == 1 && args[0] == "--initialize-search-index";
+var prepareIndex = args.Length == 1 && args[0] == "--prepare-search-index";
+var builder = WebApplication.CreateBuilder(initializeIndex || prepareIndex ? [] : args);
 
 builder.Services.AddControllers();
 builder.Services.AddSearchEngine(builder.Configuration);
 builder.Services.AddHealthChecks().AddCheck<SearchEngineHealthCheck>("search-engine", tags: ["ready"]);
 
 var app = builder.Build();
+
+if (initializeIndex || prepareIndex)
+{
+    try
+    {
+        var health = new SearchEngineHealthCheck(
+            app.Services.GetRequiredService<ISearchEngineTransport>(),
+            app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SearchEngineOptions>>());
+        var bootstrap = new SearchIndexBootstrap(health, app.Services.GetRequiredService<ElasticsearchIndexManager>());
+        var index = builder.Configuration["SearchIndex:Name"] ?? "paperless-search-v1-000001";
+        if (prepareIndex)
+        {
+            await bootstrap.RunAsync(index, null, null, CancellationToken.None);
+            Console.WriteLine("Search index generation prepared.");
+        }
+        else
+        {
+            var read = builder.Configuration["SearchIndex:ReadAlias"] ?? "paperless-search-read";
+            var write = builder.Configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write";
+            await bootstrap.RunAsync(index, read, write, CancellationToken.None);
+            Console.WriteLine("Search index initialized.");
+        }
+    }
+    catch (SearchIndexException error)
+    {
+        Console.Error.WriteLine($"Search index initialization failed: {error.Message}");
+        Environment.ExitCode = 1;
+    }
+    catch (SearchEngineConnectionException)
+    {
+        Console.Error.WriteLine("Search index initialization failed: unable to connect to the search engine.");
+        Environment.ExitCode = 1;
+    }
+    catch (Exception)
+    {
+        Console.Error.WriteLine("Search index initialization failed. Check configuration and engine availability before retrying.");
+        Environment.ExitCode = 1;
+    }
+
+    await app.DisposeAsync();
+    return;
+}
 
 app.MapControllers();
 

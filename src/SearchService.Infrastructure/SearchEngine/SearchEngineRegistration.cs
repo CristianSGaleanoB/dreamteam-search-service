@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using SearchService.Infrastructure.SearchIndex;
 
 namespace SearchService.Infrastructure.SearchEngine;
 
@@ -35,6 +36,8 @@ public static class SearchEngineRegistration
         services.AddTransient<ISearchEngineTransport>(provider => new SearchEngineTransport(
             provider.GetRequiredService<IHttpClientFactory>().CreateClient(ClientName),
             provider.GetRequiredService<IOptions<SearchEngineOptions>>()));
+        services.AddTransient(provider => new ElasticsearchIndexManager(
+            provider.GetRequiredService<ISearchEngineTransport>(), configuration["SearchIndex:Language"]));
         return services;
     }
 }
