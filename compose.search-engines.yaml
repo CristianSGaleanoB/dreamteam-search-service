@@ -1,4 +1,21 @@
 services:
+  search-index-init:
+    build: .
+    container_name: paperless-search-index-initializer
+    command: ["--initialize-search-index"]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      SearchEngine__Provider: ${SEARCH_PROVIDER:-Elasticsearch}
+      SearchEngine__Endpoint: ${SEARCH_ENDPOINT:-http://elasticsearch:9200}
+      SearchIndex__Name: ${SEARCH_INDEX_NAME:-paperless-search-v1-000001}
+      SearchIndex__ReadAlias: ${SEARCH_READ_ALIAS:-paperless-search-read}
+      SearchIndex__WriteAlias: ${SEARCH_WRITE_ALIAS:-paperless-search-write}
+      SearchIndex__Language:
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    profiles: [index-init]
+
   search-api:
     build: .
     environment:
@@ -10,17 +27,26 @@ services:
     profiles: [api]
 
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.0
+    image: search-service-elasticsearch:8.19.0-icu
+    build:
+      context: docker/elasticsearch
     environment:
       discovery.type: single-node
       xpack.security.enabled: "false"
       ES_JAVA_OPTS: -Xms512m -Xmx512m
     ports:
       - "127.0.0.1:19200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
     profiles: [elasticsearch]
 
   opensearch:
-    image: opensearchproject/opensearch:2.19.7
+    image: search-service-opensearch:2.19.7-icu
+    build:
+      context: docker/opensearch
     environment:
       discovery.type: single-node
       DISABLE_SECURITY_PLUGIN: "true"
