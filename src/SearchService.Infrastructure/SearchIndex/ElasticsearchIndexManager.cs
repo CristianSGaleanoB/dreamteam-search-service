@@ -151,7 +151,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         }
         if (!missing)
         {
-            await ValidateAliasAsync(index, readAlias, false, cancellationToken);
+            await ValidateAliasAsync(index, readAlias, false, cancellationToken, readFilter: true);
             await ValidateAliasAsync(index, writeAlias, true, cancellationToken);
         }
 
@@ -177,7 +177,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         var actions = new JsonArray();
         if (missing)
         {
-            actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = index, ["alias"] = readAlias, ["is_write_index"] = false } });
+            actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = index, ["alias"] = readAlias, ["is_write_index"] = false, ["filter"] = ReadFilter() } });
             actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = index, ["alias"] = writeAlias, ["is_write_index"] = true } });
         }
         foreach (var alias in new[] { readAlias, writeAlias })
@@ -203,7 +203,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         {
             throw new SearchIndexException("Alias initialization returned an invalid response; inspect aliases before retrying.");
         }
-        await ValidateAliasAsync(index, readAlias, false, cancellationToken);
+        await ValidateAliasAsync(index, readAlias, false, cancellationToken, readFilter: true);
         await ValidateAliasAsync(index, writeAlias, true, cancellationToken);
         await ValidateAliasAsync(index, GuardName(readAlias), true, cancellationToken);
         await ValidateAliasAsync(index, GuardName(writeAlias), true, cancellationToken);
@@ -251,7 +251,12 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         }
     }
 
-    private async Task ValidateAliasAsync(string index, string alias, bool isWriteIndex, CancellationToken cancellationToken)
+    private static JsonObject ReadFilter() => new()
+    {
+        ["bool"] = new JsonObject { ["must_not"] = new JsonArray { new JsonObject { ["term"] = new JsonObject { ["search_deleted"] = true } } } },
+    };
+
+    private async Task ValidateAliasAsync(string index, string alias, bool isWriteIndex, CancellationToken cancellationToken, bool readFilter = false)
     {
         using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
         if (!response.IsSuccessStatusCode)
@@ -264,7 +269,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
             var indices = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?.AsObject();
             var definition = indices?[index]?["aliases"]?[alias];
             if (indices is null || indices.Count != 1 || definition?["is_write_index"]?.GetValue<bool>() != isWriteIndex
-                || definition?["filter"] is not null || definition?["routing"] is not null
+                || !JsonNode.DeepEquals(definition?["filter"], readFilter ? ReadFilter() : null) || definition?["routing"] is not null
                 || definition?["search_routing"] is not null || definition?["index_routing"] is not null)
             {
                 throw new SearchIndexException("Search alias points to an unexpected index.");

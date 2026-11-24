@@ -4,7 +4,7 @@ namespace SearchService.Infrastructure.SearchIndex;
 
 internal static class SearchIndexDefinition
 {
-    internal const string Version = "1";
+    internal const string Version = "2";
     internal const string AnalyzerVersion = "2";
 
     // Tantivy's remove_long(129) counts UTF-8 bytes, not UTF-16 characters.
@@ -14,6 +14,9 @@ internal static class SearchIndexDefinition
     {
         var stemmer = ResolveLanguage(language);
         var fields = new JsonObject();
+        fields["search_deleted"] = Field("boolean");
+        fields["search_event_id"] = Field("keyword");
+        fields["search_event_hash"] = Field("keyword");
         foreach (var name in new[] { "root_id", "revision", "effective_version_id", "effective_version_index", "asn", "page_count", "num_notes" })
         {
             fields[name] = Field("long");

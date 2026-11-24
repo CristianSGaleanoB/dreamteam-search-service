@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using SearchService.Application.Indexing;
 using SearchService.Infrastructure.SearchIndex;
 
 namespace SearchService.Infrastructure.SearchEngine;
@@ -38,6 +39,8 @@ public static class SearchEngineRegistration
             provider.GetRequiredService<IOptions<SearchEngineOptions>>()));
         services.AddTransient(provider => new ElasticsearchIndexManager(
             provider.GetRequiredService<ISearchEngineTransport>(), configuration["SearchIndex:Language"]));
+        services.AddTransient<IIndexingOperation>(provider => new SearchIndexingRepository(
+            provider.GetRequiredService<ISearchEngineTransport>(), configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write"));
         return services;
     }
 }

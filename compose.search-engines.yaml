@@ -7,7 +7,7 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       SearchEngine__Provider: ${SEARCH_PROVIDER:-Elasticsearch}
       SearchEngine__Endpoint: ${SEARCH_ENDPOINT:-http://elasticsearch:9200}
-      SearchIndex__Name: ${SEARCH_INDEX_NAME:-paperless-search-v1-000001}
+      SearchIndex__Name: ${SEARCH_INDEX_NAME:-paperless-search-v2-000001}
       SearchIndex__ReadAlias: ${SEARCH_READ_ALIAS:-paperless-search-read}
       SearchIndex__WriteAlias: ${SEARCH_WRITE_ALIAS:-paperless-search-write}
       SearchIndex__Language:

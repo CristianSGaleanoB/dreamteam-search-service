@@ -464,6 +464,7 @@ public class SearchIndexManagerTests
                     var name = add["alias"]!.GetValue<string>();
                     _aliasIndices[name] = add["index"]!.GetValue<string>();
                     _aliases[name] = new JsonObject { ["is_write_index"] = add["is_write_index"]!.DeepClone() };
+                    if (add["filter"] is not null) { _aliases[name]!["filter"] = add["filter"]!.DeepClone(); }
                 }
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"acknowledged\":true}") };
             }

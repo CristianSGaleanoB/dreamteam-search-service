@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Json.Schema;
 
@@ -15,7 +16,7 @@ public static class IndexingValidation
     public static bool TryValidate(JsonElement envelope, out ValidatedIndexingEvent? value)
     {
         value = null;
-        if (envelope.ValueKind != JsonValueKind.Object || !UniqueProperties(envelope)
+        if (envelope.ValueKind != JsonValueKind.Object || !UniqueProperties(envelope) || !ValidNumbers(envelope)
             || !envelope.TryGetProperty("eventType", out var eventType) || eventType.ValueKind != JsonValueKind.String)
         {
             return false;
@@ -64,14 +65,42 @@ public static class IndexingValidation
         value = 0;
         if (element.ValueKind != JsonValueKind.Number) { return false; }
         if (element.TryGetInt64(out value)) { return true; }
-        if (!element.TryGetDecimal(out var number) || number != decimal.Truncate(number) || number < long.MinValue || number > long.MaxValue)
+
+        var raw = element.GetRawText();
+        var negative = raw[0] == '-';
+        var text = negative ? raw[1..] : raw;
+        var exponentIndex = text.IndexOfAny(['e', 'E']);
+        var mantissa = exponentIndex < 0 ? text : text[..exponentIndex];
+        var decimalPoint = mantissa.IndexOf('.');
+        var fractionalDigits = decimalPoint < 0 ? 0 : mantissa.Length - decimalPoint - 1;
+        var digits = mantissa.Replace(".", "", StringComparison.Ordinal).TrimStart('0');
+        if (digits.Length == 0) { return true; }
+        var exponent = 0;
+        if (exponentIndex >= 0 && !int.TryParse(text[(exponentIndex + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent))
         {
-            value = 0;
             return false;
         }
-        value = decimal.ToInt64(number);
-        return true;
+        var scale = (long)fractionalDigits - exponent;
+        if (scale > 0)
+        {
+            if (scale >= digits.Length || digits.AsSpan(digits.Length - (int)scale).IndexOfAnyExcept('0') >= 0) { return false; }
+            digits = digits[..(digits.Length - (int)scale)];
+        }
+        else if (scale < 0)
+        {
+            if (-scale > 19 || digits.Length - scale > 19) { return false; }
+            digits += new string('0', (int)-scale);
+        }
+        return long.TryParse(negative ? "-" + digits : digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
     }
+
+    private static bool ValidNumbers(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Number => TryReadInt64(element, out _),
+        JsonValueKind.Object => element.EnumerateObject().All(property => ValidNumbers(property.Value)),
+        JsonValueKind.Array => element.EnumerateArray().All(ValidNumbers),
+        _ => true,
+    };
 
     private static bool UniqueProperties(JsonElement element)
     {
