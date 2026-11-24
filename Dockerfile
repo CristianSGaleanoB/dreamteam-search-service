@@ -20,6 +20,7 @@ RUN dotnet restore src/SearchService.Api/SearchService.Api.csproj
 
 # Copy application source.
 COPY src/ src/
+COPY docs/interfaces/search/*.schema.json docs/interfaces/search/
 
 # Publish the application.
 RUN dotnet publish src/SearchService.Api/SearchService.Api.csproj \
