@@ -20,7 +20,7 @@ if (initializeIndex || prepareIndex)
             app.Services.GetRequiredService<ISearchEngineTransport>(),
             app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SearchEngineOptions>>());
         var bootstrap = new SearchIndexBootstrap(health, app.Services.GetRequiredService<ElasticsearchIndexManager>());
-        var index = builder.Configuration["SearchIndex:Name"] ?? "paperless-search-v1-000001";
+        var index = builder.Configuration["SearchIndex:Name"] ?? "paperless-search-v2-000001";
         if (prepareIndex)
         {
             await bootstrap.RunAsync(index, null, null, CancellationToken.None);

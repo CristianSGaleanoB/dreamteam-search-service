@@ -9,6 +9,10 @@ using SearchService.Infrastructure.SearchEngine;
 namespace SearchService.Infrastructure.SearchIndex;
 
 public sealed class SearchIndexException(string message) : Exception(message);
+internal sealed class SearchIndexInspectionException(HttpStatusCode status) : Exception
+{
+    internal HttpStatusCode Status { get; } = status;
+}
 
 public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport transport, string? searchLanguage = null)
 {
@@ -41,6 +45,40 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
 
     public Task PrepareGenerationAsync(string index, CancellationToken cancellationToken)
         => EnsureAsync(index, null, null, cancellationToken);
+
+    internal async Task<string> ValidateWriteTargetAsync(string alias, CancellationToken cancellationToken)
+    {
+        ValidateName(alias);
+        using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SearchIndexInspectionException(response.StatusCode);
+        }
+
+        JsonObject? indices;
+        try
+        {
+            indices = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?.AsObject();
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            throw new SearchIndexException("Unable to inspect search write alias.");
+        }
+        if (indices is null || indices.Count != 1)
+        {
+            throw new SearchIndexException("Search write alias has an incompatible target.");
+        }
+        var index = indices.First().Key;
+        ValidateName(index);
+        ValidateAliasDefinition(indices, index, alias, true, false);
+        using var current = await SendAsync(HttpMethod.Get, $"/{index}", null, cancellationToken);
+        if (!current.IsSuccessStatusCode)
+        {
+            throw new SearchIndexInspectionException(current.StatusCode);
+        }
+        await ValidateExistingAsync(current, index, cancellationToken);
+        return index;
+    }
 
     private async Task EnsureAsync(string index, string? readAlias, string? writeAlias, CancellationToken cancellationToken)
     {
@@ -151,7 +189,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         }
         if (!missing)
         {
-            await ValidateAliasAsync(index, readAlias, false, cancellationToken);
+            await ValidateAliasAsync(index, readAlias, false, cancellationToken, readFilter: true);
             await ValidateAliasAsync(index, writeAlias, true, cancellationToken);
         }
 
@@ -177,7 +215,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         var actions = new JsonArray();
         if (missing)
         {
-            actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = index, ["alias"] = readAlias, ["is_write_index"] = false } });
+            actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = index, ["alias"] = readAlias, ["is_write_index"] = false, ["filter"] = ReadFilter() } });
             actions.Add(new JsonObject { ["add"] = new JsonObject { ["index"] = index, ["alias"] = writeAlias, ["is_write_index"] = true } });
         }
         foreach (var alias in new[] { readAlias, writeAlias })
@@ -203,7 +241,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         {
             throw new SearchIndexException("Alias initialization returned an invalid response; inspect aliases before retrying.");
         }
-        await ValidateAliasAsync(index, readAlias, false, cancellationToken);
+        await ValidateAliasAsync(index, readAlias, false, cancellationToken, readFilter: true);
         await ValidateAliasAsync(index, writeAlias, true, cancellationToken);
         await ValidateAliasAsync(index, GuardName(readAlias), true, cancellationToken);
         await ValidateAliasAsync(index, GuardName(writeAlias), true, cancellationToken);
@@ -251,7 +289,12 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         }
     }
 
-    private async Task ValidateAliasAsync(string index, string alias, bool isWriteIndex, CancellationToken cancellationToken)
+    private static JsonObject ReadFilter() => new()
+    {
+        ["bool"] = new JsonObject { ["must_not"] = new JsonArray { new JsonObject { ["term"] = new JsonObject { ["search_deleted"] = true } } } },
+    };
+
+    private async Task ValidateAliasAsync(string index, string alias, bool isWriteIndex, CancellationToken cancellationToken, bool readFilter = false)
     {
         using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
         if (!response.IsSuccessStatusCode)
@@ -262,17 +305,22 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         try
         {
             var indices = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?.AsObject();
-            var definition = indices?[index]?["aliases"]?[alias];
-            if (indices is null || indices.Count != 1 || definition?["is_write_index"]?.GetValue<bool>() != isWriteIndex
-                || definition?["filter"] is not null || definition?["routing"] is not null
-                || definition?["search_routing"] is not null || definition?["index_routing"] is not null)
-            {
-                throw new SearchIndexException("Search alias points to an unexpected index.");
-            }
+            ValidateAliasDefinition(indices, index, alias, isWriteIndex, readFilter);
         }
         catch (JsonException)
         {
             throw new SearchIndexException("Unable to inspect search aliases.");
+        }
+    }
+
+    private static void ValidateAliasDefinition(JsonObject? indices, string index, string alias, bool isWriteIndex, bool readFilter)
+    {
+        var definition = indices?[index]?["aliases"]?[alias];
+        if (indices is null || indices.Count != 1 || definition?["is_write_index"]?.GetValue<bool>() != isWriteIndex
+            || !JsonNode.DeepEquals(definition?["filter"], readFilter ? ReadFilter() : null) || definition?["routing"] is not null
+            || definition?["search_routing"] is not null || definition?["index_routing"] is not null)
+        {
+            throw new SearchIndexException("Search alias points to an unexpected index.");
         }
     }
 

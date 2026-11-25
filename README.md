@@ -2,7 +2,7 @@
 
 Search Service is the foundation for the document search microservice in the **Dream Team Software Development 6 Capstone**. The project incrementally extracts search capabilities from [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) into an independently deployable **ASP.NET Core (.NET 10)** service. Elasticsearch is the default search engine; OpenSearch can be selected through configuration.
 
-> **Current status:** US-032 provides engine connectivity and readiness checks. US-033 adds Elasticsearch and OpenSearch index preparation and validation. Document indexing, query execution, and the ACL integration are not yet implemented.
+> **Current status:** US-032 provides engine connectivity and readiness checks. US-033 adds Elasticsearch and OpenSearch index preparation and validation. US-034 applies canonical indexing operations directly; event consumption, query execution, and ACL integration are not yet implemented.
 
 ## Search engine connection
 
@@ -26,6 +26,15 @@ Before creating a generation or either hidden role index, the initializer calls 
 The initialization role needs cluster privileges to simulate and read index and component templates as well as its existing index, health and alias permissions. Elasticsearch 8.19 requires `manage_index_templates` for simulation, which also permits template changes, so protect the initializer credentials and restrict their use. OpenSearch Security requires the corresponding simulation and read actions, including `indices:admin/index_template/simulate_index`, `indices:admin/index_template/get`, `indices:admin/template/get`, and `cluster:admin/component_template/get`; verify the effective role against the deployment. Denied access, unavailable APIs, invalid responses, missing referenced components and response-size limits stop creation. To diagnose a rejection, an authorized operator can run the four requests above for the exact index name and inspect matching patterns, component references and alias definitions. Check the legacy templates even when simulation is empty. Inspect `GET /_alias/{alias}` and `GET /{index}` for any existing target before retrying. Resolve the template conflict or permissions through the cluster's normal change process, then rerun the same bootstrap command. The initializer never edits templates or deletes a generation.
 
 Simulation and template inspection are separate requests from index creation. A concurrent template change can therefore attach an alias after the checks. A supported deployment must dedicate a controlled namespace for generation names and both `.paperless-search-role-*` indices, restrict changes to all matching legacy, composable and component templates, and coordinate those changes outside bootstrap. The operator must keep the applicable definitions stable from preflight through creation. A shared cluster whose administrators can independently change matching templates during bootstrap is unsupported until this control is established.
+### Applying indexing operations
+
+`IIndexingOperation` accepts a canonical UPSERT or DELETE envelope and returns `Applied`, `Duplicate`, `Stale`, `Invalid`, `Conflict`, `RetryableFailure`, `TerminalFailure`, or `IncompatibleDestination`. It validates the embedded contract schemas and cross-field invariants before contacting the engine. The configured write alias stores one record per root ID; optimistic concurrency ensures that simultaneous operations cannot overwrite a newer revision. An identical redelivery includes the same event ID and full envelope content. A different event or content at the same revision is a conflict. Network timeouts and HTTP 408, 429, or 5xx responses are retryable; other engine errors are terminal. An uncertain acknowledgement is safe to retry with the same event.
+
+Deletes persist a marker and its revision in the index, rather than physically deleting the record. The read alias filters these markers from searches and counts; callers must search through that alias. Engine document GET APIs and direct access to physical indices do not enforce this search filter and are not public read interfaces. An acknowledged write is not necessarily searchable immediately; tests explicitly refresh before asserting visibility.
+
+Before reading or writing a document, the operation validates that the configured write alias has a single write target with the complete compatible v2 definition. A missing or incompatible target returns `IncompatibleDestination` without writing. An unavailable engine returns a retryable failure. Fresh installations can initialize v2 using the documented bootstrap commands. Existing v1 installations must prepare a separate v2 generation and coordinate population and cutover; initialization does not migrate documents or preserve markers across generations. The operation checks the target again before writing, but an alias can change after that check. Operators must pause and drain all indexing operations before moving the write alias and preserve revision and deletion-marker state throughout cutover.
+
+Schema version 2 adds marker fields and a filtered read alias. The default physical index is `paperless-search-v2-000001`. Existing version 1 indices and their aliases are not changed automatically: initialize a separate generation and preserve deletion markers during any future rebuild or cutover. Removing those markers or switching to an unpopulated generation can allow an old event to recreate a deleted document. Before moving the write alias, pause writes or use a verified cutover protocol that coordinates all in-flight operations; sequence numbers are specific to each physical index. Population, reconciliation, and cutover are subsequent work.
 
 Initialization publishes the read and write aliases together with internal guard aliases in one engine alias update. Guards bind each public alias to both its generation and its read or write role. Two hidden internal role indices store these guards; initialization needs permission to create them and manage their aliases. Each guard has a single write index, so competing initializers that share an alias cannot publish different generations or reverse alias roles. If the initializer is interrupted before or after publication, rerun it with the same index and aliases: it checks the existing state before completing. Initializers do not delete or replace existing indices. Direct alias changes outside this initializer do not participate in this protection. Future generation switching must move the generation guard aliases in the same atomic update while retaining the role guards; this is outside US-033.
 
@@ -104,6 +113,15 @@ Remove-Item Env:US033_TEST_ELASTICSEARCH, Env:US033_TEST_OPENSEARCH, Env:US033_T
 ```
 
 These tests use temporary index names and clean them up. The analyzer fixtures compare representative behavior with Paperless, not every possible language or token. Unset variables cause the corresponding live tests to be reported as skipped. These local tests do not establish production TLS or authentication readiness.
+
+For US-034 indexing operations against both engines:
+
+```powershell
+$env:US034_TEST_ELASTICSEARCH = 'http://127.0.0.1:19200/'
+$env:US034_TEST_OPENSEARCH = 'http://127.0.0.1:19201/'
+dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~Indexing
+Remove-Item Env:US034_TEST_ELASTICSEARCH, Env:US034_TEST_OPENSEARCH
+```
 
 ### Verify secure connectivity (PowerShell)
 

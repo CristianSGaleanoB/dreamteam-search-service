@@ -2,6 +2,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SearchService.Domain\SearchService.Domain.csproj" />
+    <PackageReference Include="JsonSchema.Net" />
+    <EmbeddedResource Include="..\..\docs\interfaces\search\search-document.v1.schema.json" LogicalName="SearchContracts.search-document.v1.schema.json" />
+    <EmbeddedResource Include="..\..\docs\interfaces\search\search-upsert.v1.schema.json" LogicalName="SearchContracts.search-upsert.v1.schema.json" />
+    <EmbeddedResource Include="..\..\docs\interfaces\search\search-delete.v1.schema.json" LogicalName="SearchContracts.search-delete.v1.schema.json" />
   </ItemGroup>
 
   <PropertyGroup>
