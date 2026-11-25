@@ -15,8 +15,9 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
     private const int MaxAttempts = 32;
     private readonly ISearchEngineTransport _transport;
     private readonly string _writeAlias;
+    private readonly ElasticsearchIndexManager _indexManager;
 
-    public SearchIndexingRepository(ISearchEngineTransport transport, string writeAlias)
+    public SearchIndexingRepository(ISearchEngineTransport transport, string writeAlias, string? searchLanguage = null)
     {
         ArgumentNullException.ThrowIfNull(transport);
         if (string.IsNullOrWhiteSpace(writeAlias) || writeAlias.Length > 255 || !IndexName().IsMatch(writeAlias))
@@ -25,6 +26,7 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
         }
         _transport = transport;
         _writeAlias = writeAlias;
+        _indexManager = new ElasticsearchIndexManager(transport, searchLanguage);
     }
 
     public async Task<IndexingOutcome> ApplyAsync(JsonElement envelope, CancellationToken cancellationToken)
@@ -37,8 +39,13 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
         {
             for (var attempt = 0; attempt < MaxAttempts; attempt++)
             {
+                var generation = await _indexManager.ValidateWriteTargetAsync(_writeAlias, cancellationToken);
                 using var readRequest = new HttpRequestMessage(HttpMethod.Get, $"{_writeAlias}/_doc/{id}");
                 using var current = await _transport.SendAsync(readRequest, cancellationToken);
+                if (await _indexManager.ValidateWriteTargetAsync(_writeAlias, cancellationToken) != generation)
+                {
+                    return IndexingOutcome.IncompatibleDestination;
+                }
                 string condition;
                 if (current.StatusCode == HttpStatusCode.NotFound)
                 {
@@ -70,6 +77,10 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
                 body["search_deleted"] = item.Operation == IndexingOperation.Delete;
                 body["search_event_id"] = item.EventId.ToString();
                 body["search_event_hash"] = hash;
+                if (await _indexManager.ValidateWriteTargetAsync(_writeAlias, cancellationToken) != generation)
+                {
+                    return IndexingOutcome.IncompatibleDestination;
+                }
                 using var write = new HttpRequestMessage(HttpMethod.Put, $"{_writeAlias}/_doc/{id}?{condition}&require_alias=true")
                 {
                     Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
@@ -79,6 +90,14 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
                 if (response.StatusCode != HttpStatusCode.Conflict) { return Classify(response.StatusCode); }
             }
             return IndexingOutcome.RetryableFailure;
+        }
+        catch (SearchIndexInspectionException error)
+        {
+            return error.Status == HttpStatusCode.NotFound ? IndexingOutcome.IncompatibleDestination : Classify(error.Status);
+        }
+        catch (SearchIndexException)
+        {
+            return IndexingOutcome.IncompatibleDestination;
         }
         catch (Exception error) when (error is SearchEngineConnectionException or TimeoutException)
         {

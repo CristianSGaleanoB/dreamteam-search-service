@@ -40,7 +40,8 @@ public static class SearchEngineRegistration
         services.AddTransient(provider => new ElasticsearchIndexManager(
             provider.GetRequiredService<ISearchEngineTransport>(), configuration["SearchIndex:Language"]));
         services.AddTransient<IIndexingOperation>(provider => new SearchIndexingRepository(
-            provider.GetRequiredService<ISearchEngineTransport>(), configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write"));
+            provider.GetRequiredService<ISearchEngineTransport>(), configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write",
+            configuration["SearchIndex:Language"]));
         return services;
     }
 }

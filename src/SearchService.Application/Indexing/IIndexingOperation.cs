@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace SearchService.Application.Indexing;
 
-public enum IndexingOutcome { Applied, Duplicate, Stale, Invalid, Conflict, RetryableFailure, TerminalFailure }
+public enum IndexingOutcome { Applied, Duplicate, Stale, Invalid, Conflict, RetryableFailure, TerminalFailure, IncompatibleDestination }
 
 public interface IIndexingOperation
 {
