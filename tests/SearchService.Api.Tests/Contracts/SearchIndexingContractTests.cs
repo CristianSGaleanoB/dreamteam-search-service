@@ -67,6 +67,19 @@ public class SearchIndexingContractTests
     }
 
     [Theory]
+    [InlineData("2024-01-01T00:00:00.123456Z", true)]
+    [InlineData("2024-01-01T02:00:00.123456+02:00", true)]
+    [InlineData("2024-01-01T00:00:00.1234567Z", false)]
+    public void Timestamp_contract_limits_fractional_precision(string timestamp, bool expected)
+    {
+        var value = JsonNode.Parse(ContractTestData.Example("index-upsert-valid").GetRawText())!.AsObject();
+        value["payload"]!["added"] = timestamp;
+        value["payload"]!["modified"] = timestamp;
+        Assert.Equal(expected, ContractTestData.Evaluate(ContractTestData.IndexSchema("search-upsert"),
+            JsonSerializer.SerializeToElement(value)).IsValid);
+    }
+
+    [Theory]
     [InlineData("documentBytes")]
     [InlineData("archiveBytes")]
     [InlineData("binary")]

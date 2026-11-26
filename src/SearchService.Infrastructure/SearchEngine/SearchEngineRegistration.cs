@@ -3,7 +3,10 @@ using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using SearchService.Application.Abstractions;
 using SearchService.Application.Indexing;
+using SearchService.Application.Search;
+using SearchService.Infrastructure.SearchEngine.Queries;
 using SearchService.Infrastructure.SearchIndex;
 
 namespace SearchService.Infrastructure.SearchEngine;
@@ -42,6 +45,14 @@ public static class SearchEngineRegistration
         services.AddTransient<IIndexingOperation>(provider => new SearchIndexingRepository(
             provider.GetRequiredService<ISearchEngineTransport>(), configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write",
             configuration["SearchIndex:Language"]));
+        SearchProvider Provider() => SearchEngineOptionsValidator.ParseProvider(configuration["SearchEngine:Provider"]);
+        services.AddSingleton(_ => new CandidateCursor(configuration["CandidatePagination:Key"], Provider(),
+            configuration["SearchIndex:ReadAlias"], configuration["SearchEngine:Endpoint"]));
+        services.AddTransient<ICandidateQueryExecutor>(provider => new CandidateQueryExecutor(
+            provider.GetRequiredService<ISearchEngineTransport>(), configuration["SearchIndex:ReadAlias"],
+            configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write", Provider(), provider.GetRequiredService<CandidateCursor>(),
+            configuration["SearchIndex:Language"]));
+        services.AddTransient<CandidateSearch>();
         return services;
     }
 }

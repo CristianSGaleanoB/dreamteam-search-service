@@ -20,6 +20,8 @@
 | Autocomplete | Produces suggested **words**, not candidate document IDs; the current backend applies permission-aware filtering. | `src/documents/search/_backend.py` (`autocomplete`) |
 | Similarity | `more_like_id` uses a seed document and returns similar IDs excluding that seed; Paperless validates seed visibility. | `src/documents/views.py`; `src/documents/search/_backend.py` (`more_like_this_ids`) |
 
+See [query compatibility](query-compatibility.md) for parser behavior, counterexamples and provider verification gaps.
+
 ## Searchable public fields
 
 The checked source `src/documents/search/_fields.py` declares:
@@ -40,7 +42,7 @@ For the new service, use an agreed SearchDocument projection and UPSERT/DELETE o
 
 - Paperless owns final permission evaluation and must filter each candidate set before rendering documents.
 - Owner, directly granted viewers, group-granted viewers, and unowned-document rules are characterized in `src/documents/tests/search/test_paperless_authorization_boundary.py`.
-- Search-side indexed permission snapshots may narrow candidates; they do **not** grant access.
+- Legacy permission fields are absent from the v1 SearchDocument projection. Paperless checks current permissions.
 - Autocomplete requires an explicit privacy-preserving design because suggestions are words: a final document-ID intersection does not automatically protect them.
 - Pagination and authorized counts require a specific design when many candidates are later rejected by Paperless.
 

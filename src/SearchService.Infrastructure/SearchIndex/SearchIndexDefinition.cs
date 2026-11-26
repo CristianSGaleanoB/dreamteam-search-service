@@ -4,7 +4,7 @@ namespace SearchService.Infrastructure.SearchIndex;
 
 internal static class SearchIndexDefinition
 {
-    internal const string Version = "2";
+    internal const string Version = "3";
     internal const string AnalyzerVersion = "2";
 
     // Tantivy's remove_long(129) counts UTF-8 bytes, not UTF-16 characters.
@@ -21,6 +21,8 @@ internal static class SearchIndexDefinition
         {
             fields[name] = Field("long");
         }
+        fields["added_epoch_micros"] = Field("long");
+        fields["modified_epoch_micros"] = Field("long");
 
         foreach (var name in new[] { "created", "modified", "added" })
         {
@@ -126,7 +128,16 @@ internal static class SearchIndexDefinition
         return definition;
     }
 
-    private static string? ResolveLanguage(string? language) => language?.ToLowerInvariant() switch
+    internal static JsonObject CreateVersion2(string? language = null)
+    {
+        var definition = Create(language);
+        definition["mappings"]!["_meta"]!["paperless_schema_version"] = "2";
+        definition["mappings"]!["properties"]!.AsObject().Remove("added_epoch_micros");
+        definition["mappings"]!["properties"]!.AsObject().Remove("modified_epoch_micros");
+        return definition;
+    }
+
+    internal static string? ResolveLanguage(string? language) => language?.ToLowerInvariant() switch
     {
         null => null,
         "ar" or "arabic" => "Arabic",
