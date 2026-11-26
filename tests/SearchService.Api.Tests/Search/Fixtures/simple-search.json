@@ -1,0 +1,274 @@
+{
+  "documents": [
+    {
+      "rootDocumentId": 2,
+      "revision": 3,
+      "effectiveContentVersionId": null,
+      "effectiveContentVersionIndex": null,
+      "title": "Invoice 6",
+      "effectiveContent": "Password reset. Café 東京",
+      "originalFilename": null,
+      "checksum": "sample-checksum",
+      "correspondent": null,
+      "documentType": null,
+      "storagePath": null,
+      "tags": [
+        "bills",
+        "unpaid"
+      ],
+      "notes": [],
+      "customFields": [],
+      "archiveSerialNumber": 0,
+      "pageCount": null,
+      "numNotes": 0,
+      "created": "2025-02-15",
+      "modified": "2025-02-16T12:00:00Z",
+      "added": "2025-02-15T10:00:00Z"
+    },
+    {
+      "rootDocumentId": 10,
+      "revision": 3,
+      "effectiveContentVersionId": 11,
+      "effectiveContentVersionIndex": 1,
+      "title": "Summary 16",
+      "effectiveContent": "Invoice reset. Straße",
+      "originalFilename": null,
+      "checksum": "sample-checksum",
+      "correspondent": null,
+      "documentType": null,
+      "storagePath": null,
+      "tags": [
+        "bills"
+      ],
+      "notes": [],
+      "customFields": [],
+      "archiveSerialNumber": null,
+      "pageCount": null,
+      "numNotes": 0,
+      "created": "2025-02-15",
+      "modified": "2025-02-16T12:00:00Z",
+      "added": "2025-02-15T10:00:00Z"
+    },
+    {
+      "rootDocumentId": 100,
+      "revision": 3,
+      "effectiveContentVersionId": null,
+      "effectiveContentVersionIndex": null,
+      "title": "Archive",
+      "effectiveContent": "東京都の報告書",
+      "originalFilename": null,
+      "checksum": "sample-checksum",
+      "correspondent": null,
+      "documentType": null,
+      "storagePath": null,
+      "tags": [
+        "invoice",
+        "archived"
+      ],
+      "notes": [],
+      "customFields": [],
+      "archiveSerialNumber": null,
+      "pageCount": null,
+      "numNotes": 0,
+      "created": "2025-02-15",
+      "modified": "2025-02-16T12:00:00Z",
+      "added": "2025-02-15T10:00:00Z"
+    },
+    {
+      "rootDocumentId": 101,
+      "revision": 3,
+      "effectiveContentVersionId": null,
+      "effectiveContentVersionIndex": null,
+      "title": "Twin",
+      "effectiveContent": "Neutral content",
+      "originalFilename": null,
+      "checksum": "sample-checksum",
+      "correspondent": null,
+      "documentType": null,
+      "storagePath": null,
+      "tags": [],
+      "notes": [],
+      "customFields": [],
+      "archiveSerialNumber": null,
+      "pageCount": null,
+      "numNotes": 0,
+      "created": "2025-02-15",
+      "modified": "2025-02-16T12:00:00Z",
+      "added": "2025-02-15T10:00:00Z"
+    },
+    {
+      "rootDocumentId": 120,
+      "revision": 3,
+      "effectiveContentVersionId": null,
+      "effectiveContentVersionIndex": null,
+      "title": "Twin",
+      "effectiveContent": "Neutral content",
+      "originalFilename": null,
+      "checksum": "sample-checksum",
+      "correspondent": null,
+      "documentType": null,
+      "storagePath": null,
+      "tags": [],
+      "notes": [],
+      "customFields": [],
+      "archiveSerialNumber": null,
+      "pageCount": null,
+      "numNotes": 0,
+      "created": "2025-02-15",
+      "modified": "2025-02-16T12:00:00Z",
+      "added": "2025-02-15T10:00:00Z"
+    },
+    {
+      "rootDocumentId": 200,
+      "revision": 3,
+      "effectiveContentVersionId": null,
+      "effectiveContentVersionIndex": null,
+      "title": "Control",
+      "effectiveContent": "ref-60 literal* a?b ø æ 大阪府",
+      "originalFilename": null,
+      "checksum": "sample-checksum",
+      "correspondent": null,
+      "documentType": null,
+      "storagePath": null,
+      "tags": [],
+      "notes": [],
+      "customFields": [],
+      "archiveSerialNumber": null,
+      "pageCount": null,
+      "numNotes": 0,
+      "created": "2025-02-15",
+      "modified": "2025-02-16T12:00:00Z",
+      "added": "2025-02-15T10:00:00Z"
+    }
+  ],
+  "cases": [
+    {
+      "mode": "TEXT",
+      "queryText": "invoice",
+      "expectedRoots": [
+        2,
+        10
+      ]
+    },
+    {
+      "mode": "TITLE",
+      "queryText": "invoice",
+      "expectedRoots": [
+        2
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "sswo re",
+      "expectedRoots": [
+        2
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "STRASSE",
+      "expectedRoots": [
+        10
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "summary invoice",
+      "expectedRoots": [
+        10
+      ]
+    },
+    {
+      "mode": "TITLE",
+      "queryText": "summary invoice",
+      "expectedRoots": []
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "tag:invoice",
+      "expectedRoots": []
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "東京",
+      "expectedRoots": [
+        2,
+        100
+      ]
+    },
+    {
+      "mode": "TITLE",
+      "queryText": "東京",
+      "expectedRoots": []
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "invoice 6",
+      "expectedRoots": [
+        2
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "6 invoice",
+      "expectedRoots": [
+        2
+      ]
+    },
+    {
+      "mode": "TITLE",
+      "queryText": "6",
+      "expectedRoots": [
+        2,
+        10
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "ref 6",
+      "expectedRoots": [
+        200
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "literal* a?b",
+      "expectedRoots": [
+        200
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "Café",
+      "expectedRoots": [
+        2
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "ø æ",
+      "expectedRoots": [
+        200
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "missing 東京/大阪",
+      "expectedRoots": [
+        2,
+        100,
+        200
+      ]
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "missing 東 京",
+      "expectedRoots": []
+    },
+    {
+      "mode": "TEXT",
+      "queryText": "",
+      "expectedRoots": []
+    }
+  ]
+}

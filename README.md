@@ -2,7 +2,39 @@
 
 Search Service is the foundation for the document search microservice in the **Dream Team Software Development 6 Capstone**. The project incrementally extracts search capabilities from [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) into an independently deployable **ASP.NET Core (.NET 10)** service. Elasticsearch is the default search engine; OpenSearch can be selected through configuration.
 
-> **Current status:** US-032 provides engine connectivity and readiness checks. US-033 adds Elasticsearch and OpenSearch index preparation and validation. US-034 applies canonical indexing operations directly; event consumption, query execution, and ACL integration are not yet implemented.
+> **Current status:** US-032 provides configurable Elasticsearch/OpenSearch connectivity, a shared HTTP transport, startup configuration validation, and engine readiness checks. US-033 provides index preparation, mapping and analyzer validation, template-alias preflight checks, and controlled alias initialization. US-034 applies canonical UPSERT/DELETE indexing operations directly. US-035 implements the candidate HTTP operation, TEXT, TITLE and the agreed ADVANCED subset, seven canonical sorts on compatible generations, and PIT/cursor traversal. Disposable integration tests have passed against Elasticsearch 8.19.0 and OpenSearch 2.19.7. The endpoint fails closed unless trusted service identity is installed; US-049 supplies the authentication middleware. Event consumption, end-to-end document synchronization, production cutover and Paperless ACL integration remain separate work; final document authorization belongs to Paperless.
+
+The [US-024 Sort schema](docs/interfaces/search/search-api.v1.yaml) and US-035 require all seven sort fields in both directions. The executor supports `RELEVANCE` (default best first), `CREATED`, `NUM_NOTES`, `ARCHIVE_SERIAL_NUMBER`, `PAGE_COUNT`, `ADDED` and `MODIFIED`. Added and modified timestamps accept RFC 3339 offsets and up to six fractional digits; their UTC instants must be within years 0001–9999. Indexing rejects values outside this domain or with greater precision instead of rounding or truncating. The compatible v3 mapping stores exact signed UTC epoch microseconds in `added_epoch_micros` and `modified_epoch_micros`; v2 millisecond `date` values remain unchanged. Timestamp sorts fail closed with `CapabilityUnavailable` if the read mapping is not v3-compatible. Every order ends with the ascending numeric root ID for equal canonical values. Scores are provider-specific and are omitted from the response.
+
+**Nullable sorts.** The [SearchDocument schema](docs/interfaces/search/search-document.v1.schema.json) requires both numeric properties and permits explicit null. Their v2 doc values (`asn`, `page_count`) are absent for null. Paperless omits the same values in `TantivyBackend._build_tantivy_doc` and uses native unsigned field sorting in `search_ids`. US-024 does not specify null placement. With the Paperless schema and Tantivy 0.26.0, the observed keys were `0, 7, 7, missing, missing` ascending and `7, 7, 0, missing, missing` descending for **both** fields. Reproduce from this directory with `PYTHONPATH=../paperless-ngx/src ../paperless-ngx/.venv/bin/python -B tools/check-nullable-sort-legacy.py`. US-035 preserves that legacy placement and applies its numeric root tie-breaker within each group. For ascending page counts, the sort reads the same doc value twice: a real maximum has keys `(Int64.MaxValue, Int64.MaxValue)`, and an absent value has `(Int64.MaxValue, -1)`. The second key sorts descending. Both keys survive continuation exactly.
+
+**Timestamp generation compatibility and migration boundary.** The approved timestamp policy is reflected in the [SearchDocument schema](docs/interfaces/search/search-document.v1.schema.json) and implemented in the v3 mapping, which is the initializer's default generation. A v3-compatible read generation provides exact signed epoch-microsecond keys; v2 date fields preserve only milliseconds and cannot recover discarded fractions. Compatible v2 generations remain usable for indexing and queries that do not require exact timestamp keys; timestamp sorts and ADVANCED `added`/`modified` filters fail closed unless the read mapping is v3-compatible. Writes to v2 omit the v3-only derived keys. The initializer creates or validates the explicitly configured generation and can publish aliases when they do not yet exist; it does not migrate or replace existing targets. Production population, event reconciliation, alias cutover, rollback and PIT drain remain separate US-037/047 responsibilities. Do not point production aliases at an empty generation or assume initializing v3 backfills existing documents.
+
+Each initial search verifies the single filtered read alias and opens a point in time (PIT) on it. Every PIT search explicitly excludes `search_deleted:true`, including continuations. A document deleted after the PIT opens can still appear as its original live revision. Paperless must check current permissions before display. The executor requests one extra hit to determine `hasMore`. The cursor resumes after the last **returned** hit using the complete engine sort tuple, including Elasticsearch’s implicit shard document value. The absolute one-based rank continues across pages. All pages carry the first page’s pre-authorization count and its original exact or lower-bound relation. Continuations skip recounting.
+
+Set `CandidatePagination__Key` to a Base64-encoded 32-byte random key (generate once with `openssl rand -base64 32`). Provision it through the deployment secret store. All replicas serving the same traversal need the same dedicated key, endpoint configuration and synchronized clocks. Restart the replicas to load a replacement key. Rotation invalidates outstanding cursors. AES-256-GCM protects the PIT ID, sort values, absolute position, count, expiry and ADVANCED time reference. Authentication binds the exact query text, mode, effective sort, limit, trusted service caller, provider, endpoint and read alias. Tokens are versioned and bounded to 4096 characters. If the key is missing or malformed, caller identity is unavailable, or the state exceeds this bound, a multi-page search returns a controlled capability failure.
+
+Each successful page with more results grants up to 120 seconds to continue. The executor uses the latest PIT ID and attempts to close it after the last page or a failed operation. The engine reclaims abandoned PITs and failed closes after lease expiry. Follow one cursor chain sequentially. An expired cursor or a missing snapshot requires a fresh traversal. Changed context or tampering produces an invalid-continuation failure. Elasticsearch uses the `_pit` API and OpenSearch uses `_search/point_in_time`. Grant engine credentials PIT open, search, and close privileges in addition to read-alias inspection. When configured stemming is enabled and a text pattern is queried, the engine account also needs the provider's analyze privilege for the read alias (`indices:admin/analyze` in Elasticsearch; the equivalent Analyze API permission in OpenSearch). The service bounds stem-input expansion and returns a controlled dependency failure if analysis is denied or malformed; it does not log the query or substitute an unstemmed pattern. All replicas in one cursor traversal must share the same pagination key. See the [Elasticsearch pagination guide](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/paginate-search-results.html) and [OpenSearch PIT API](https://docs.opensearch.org/2.19/search-plugins/searching-data/point-in-time-api/).
+
+## Candidate HTTP operation
+
+The ACL sends `POST /api/v1/search/candidates` with `Content-Type: application/json` and one caller-generated UUID in `X-Correlation-Id`. The host echoes that UUID and returns pre-authorization candidates. `candidateCount` is the Search Service candidate total, never an authorized public count; Paperless must authorize candidates and compute any public count itself. For example, this request asks for up to two title matches.
+
+```json
+{"mode":"TITLE","queryText":"invoice","limit":2,"sort":{"field":"CREATED","direction":"DESC"}}
+```
+
+A complete one-hit response is shown below. For a partial page, repeat the request with its opaque `nextCursor` in the optional `cursor` property. To start a traversal, omit `cursor`. Preserve 64-bit IDs and ranks when decoding the response.
+
+```json
+{"hits":[{"rootDocumentId":42,"candidateRank":1}],"candidateCount":{"value":1,"relation":"EXACT"},"hasMore":false,"nextCursor":null}
+```
+
+**Service identity.** The default host returns 401. US-049 must supply middleware that authenticates the service, authorizes the candidates operation and installs the server-side `CandidateServiceCaller` feature with a stable service ID and permission decision. US-045 must present the corresponding service credential. Request headers and correlation IDs cannot establish that identity. A trusted deadline can bound the request. For ADVANCED date expressions, supply the Paperless query timezone through the trusted feature. The original temporal context is retained across continuation. Configure the filtered `SearchIndex:ReadAlias` for execution and the pagination key described above for multi-page results.
+
+**Errors.** Every operation error includes `code`, a safe `message`, `retryable` and `correlationId`. The server generates a diagnostic UUID when the incoming correlation header is missing or invalid. The HTTP body budget is 128 KiB. Malformed JSON, incompatible request shapes, invalid modes, dates, numbers, excessive query length and invalid cursors return the US-024 400 codes. ADVANCED parser errors can include field-level `details`. A well-formed expression outside the translated subset or a blocked sort returns 400 `INVALID_QUERY`. Phrase, field-specific pattern and nested-metadata support depends on the configured mapping/analyzer; exact timestamp sorts and `added`/`modified` ADVANCED filters require a v3-compatible read generation. MORE_LIKE execution and missing operational capabilities return 503 `SERVICE_UNAVAILABLE` with `retryable:false`. A missing temporal context also makes date queries unavailable.
+
+An unauthenticated service receives 401 and a forbidden service receives 403. An expired cursor returns 410. Overload, transient dependency failure and deadline expiry return 429, 503 and 504 respectively with advisory retryability. Unexpected failures return 500 `INTERNAL_ERROR`. See the [canonical codes and response schemas](docs/interfaces/search/search-api.v1.yaml). Each disposable provider test also sends a TITLE request through the real ASP.NET Core route using a test-installed trusted caller.
 
 ## Search engine connection
 
@@ -32,9 +64,9 @@ Simulation and template inspection are separate requests from index creation. A 
 
 Deletes persist a marker and its revision in the index, rather than physically deleting the record. The read alias filters these markers from searches and counts; callers must search through that alias. Engine document GET APIs and direct access to physical indices do not enforce this search filter and are not public read interfaces. An acknowledged write is not necessarily searchable immediately; tests explicitly refresh before asserting visibility.
 
-Before reading or writing a document, the operation validates that the configured write alias has a single write target with the complete compatible v2 definition. A missing or incompatible target returns `IncompatibleDestination` without writing. An unavailable engine returns a retryable failure. Fresh installations can initialize v2 using the documented bootstrap commands. Existing v1 installations must prepare a separate v2 generation and coordinate population and cutover; initialization does not migrate documents or preserve markers across generations. The operation checks the target again before writing, but an alias can change after that check. Operators must pause and drain all indexing operations before moving the write alias and preserve revision and deletion-marker state throughout cutover.
+Before reading or writing a document, the operation validates that the configured write alias has a single write target with a compatible v2 or v3 definition. A missing or incompatible target returns `IncompatibleDestination` without writing. An unavailable engine returns a retryable failure. Fresh installations default to v3; existing compatible v2 generations remain supported for indexing, but do not contain the exact timestamp sort keys. Initialization does not migrate documents or preserve markers across generations. The operation checks the target again before writing, but an alias can change after that check. Operators must pause and drain all indexing operations before moving the write alias and preserve revision and deletion-marker state throughout cutover.
 
-Schema version 2 adds marker fields and a filtered read alias. The default physical index is `paperless-search-v2-000001`. Existing version 1 indices and their aliases are not changed automatically: initialize a separate generation and preserve deletion markers during any future rebuild or cutover. Removing those markers or switching to an unpopulated generation can allow an old event to recreate a deleted document. Before moving the write alias, pause writes or use a verified cutover protocol that coordinates all in-flight operations; sequence numbers are specific to each physical index. Population, reconciliation, and cutover are subsequent work.
+Schema version 3 adds exact epoch-microsecond timestamp keys while retaining the v2 marker fields and filtered read alias. The default physical index is `paperless-search-v3-000001`. Existing v1/v2 indices and their aliases are not migrated automatically: prepare a separate generation and preserve deletion markers during any future rebuild or cutover. Removing those markers or switching to an unpopulated generation can allow an old event to recreate a deleted document. Before moving the write alias, pause writes or use a verified cutover protocol that coordinates all in-flight operations; sequence numbers are specific to each physical index. Population, reconciliation, and cutover are subsequent work.
 
 Initialization publishes the read and write aliases together with internal guard aliases in one engine alias update. Guards bind each public alias to both its generation and its read or write role. Two hidden internal role indices store these guards; initialization needs permission to create them and manage their aliases. Each guard has a single write index, so competing initializers that share an alias cannot publish different generations or reverse alias roles. If the initializer is interrupted before or after publication, rerun it with the same index and aliases: it checks the existing state before completing. Initializers do not delete or replace existing indices. Direct alias changes outside this initializer do not participate in this protection. Future generation switching must move the generation guard aliases in the same atomic update while retaining the role guards; this is outside US-033.
 
@@ -123,6 +155,23 @@ dotnet test SearchService.slnx -c Release --filter FullyQualifiedName~Indexing
 Remove-Item Env:US034_TEST_ELASTICSEARCH, Env:US034_TEST_OPENSEARCH
 ```
 
+### Candidate execution integration tests (Bash)
+
+The opt-in `CandidateSearchLiveIntegrationTests` exercise US-034 indexing and the US-035 candidate executor against Elasticsearch 8.19.0 and OpenSearch 2.19.7. Use only disposable local engines: initialization creates unique compatible v3 indices and aliases, and may create the shared hidden role indices used by US-033. Each test deletes its own generation and role-guard aliases, but leaves the shared role indices intact. The tests require an explicit disposable-engine confirmation and loopback HTTP endpoints.
+
+```bash
+# With both disposable engines already running:
+curl -fsS http://127.0.0.1:19200/
+curl -fsS http://127.0.0.1:19201/
+export US035_TEST_DISPOSABLE=true
+export US035_TEST_ELASTICSEARCH=http://127.0.0.1:19200/
+export US035_TEST_OPENSEARCH=http://127.0.0.1:19201/
+dotnet test SearchService.slnx -c Release --filter 'FullyQualifiedName~CandidateSearchLiveIntegrationTests'
+unset US035_TEST_DISPOSABLE US035_TEST_ELASTICSEARCH US035_TEST_OPENSEARCH
+```
+
+Wait for both engines to respond before running the tests and check the results for skipped tests. The suite covers TEXT, TITLE and representative ADVANCED boolean, phrase, metadata, CJK, timestamp and English stemming-pattern queries through the configured filtered read alias, including deletion, stale updates and restoration. It also traverses timestamp-filtered results with RELEVANCE/CREATED sorts, checks tombstone visibility, exercises snapshot eviction and verifies absolute ranks. Run `bash tools/verify-us035.sh` for a single Release build, focused and full tests, format and whitespace checks, counts and detailed local logs. With disposable verification enabled both provider tests must pass.
+
 ### Verify secure connectivity (PowerShell)
 
 Use an authorized test engine with Basic authentication enforced on `GET /`, a certificate valid for the endpoint hostname, and a chain already trusted by the test process. Use a dedicated test account permitted to read engine identity and to attempt one incorrect password. The development Compose profiles use plaintext HTTP. In a fresh PowerShell session, select the provider and supply the test credentials at the prompt:
@@ -154,10 +203,10 @@ The first test requires permission to listen on loopback. It serves an ephemeral
 
 The project follows a lightweight Clean Architecture approach with explicit dependencies:
 
-- **SearchService.Api:** HTTP entry point, Controllers, application startup, health checks, and dependency injection composition root.
-- **SearchService.Application:** Future search and indexing use cases and their abstractions.
-- **SearchService.Domain:** Future search-domain concepts and rules, independent of external frameworks.
-- **SearchService.Infrastructure:** Search engine connectivity and future indexing, query, and messaging adapters.
+- **SearchService.Api:** ASP.NET Core HTTP entry point, contract serialization components, application startup, health checks, and dependency injection composition root. The candidate route validates US-024 JSON and maps application results to HTTP.
+- **SearchService.Application:** Canonical candidate request validation, candidate orchestration, provider-independent TEXT/TITLE query compilation, ADVANCED parsing and typed query models, and application abstractions.
+- **SearchService.Domain:** Domain responsibility boundary, independent of external frameworks.
+- **SearchService.Infrastructure:** Configurable Elasticsearch/OpenSearch connectivity, shared HTTP transport, engine readiness, US-033 index management, TEXT/TITLE and agreed-subset ADVANCED Query DSL translation, and an internal HTTP query adapter. The internal executor performs real-index candidate traversal. Messaging integration remains pending.
 
 ### Project Dependencies Summary
 
@@ -177,7 +226,11 @@ Planned integration paths:
 1. **Queries:** Paperless API → Search Anti-Corruption Layer (ACL) → Search Service via synchronous REST → selected search engine. Search returns document candidates; Paperless applies final permission filtering and returns documents.
 2. **Index updates:** Paperless projects document changes into a Search-specific representation and propagates UPSERT/DELETE asynchronously to Search Service, which updates its index.
 
-The [proposed contract drafts](docs/interfaces/search/README.md) describe query and event interfaces for review. Neither path is implemented; the asynchronous transport remains undecided.
+The canonical Search interface drafts and examples are maintained under [docs/interfaces/search/](docs/interfaces/search/). They define the intended service boundaries, while the end-to-end query and indexing paths remain unintegrated.
+
+US-032 establishes the engine connectivity foundation. US-033 supplies mappings, analyzers, and index lifecycle management. US-035 supplies candidate models, validation, query compilation and parsing, partial translation, and an internal HTTP adapter. The internal candidate executor integrates these components.
+
+Valkey Streams is the selected asynchronous indexing transport, but the end-to-end indexing and recovery workflow is not yet operational.
 
 ## Repository structure
 
@@ -307,16 +360,26 @@ Readiness does not verify that an index has been initialized.
 
 ## Tests and quality checks
 
-The test project uses **xUnit** and `Microsoft.AspNetCore.Mvc.Testing` / `WebApplicationFactory` to exercise the health endpoint in memory. Contract tests validate the proposed schemas and examples; they do not test a working search service. See the [contract README](docs/interfaces/search/README.md) for validation commands and current review limitations.
+The solution uses xUnit and ASP.NET Core integration testing to verify application startup, configuration validation, liveness, readiness, and Search Engine behavior.
+
+US-035 includes canonical request/response validation, candidate orchestration, TEXT/TITLE and ADVANCED translation tests, all seven sort fields, and encrypted PIT continuation. Optional live tests are available for both supported providers.
+
+The simple-search compatibility fixture contains six synthetic document projections and 19 query cases. The pinned legacy verification tool checks their expected membership against Paperless's reference Tantivy implementation. The simple and advanced fixture suites have also been run against the pinned Paperless parser/emitter oracle. Disposable candidate integration fixtures exercise representative TEXT, TITLE and ADVANCED membership on Elasticsearch 8.19 and OpenSearch 2.19; these results do not establish exhaustive legacy equivalence.
+
+Search Engine live integration tests are opt-in and require configured test endpoints. Local readiness tests have been verified against Elasticsearch 8.19.0 and OpenSearch 2.19.7. The trusted-TLS test using valid and invalid credentials requires a separate authorized HTTPS test engine and must not be considered passed unless executed.
+
+Unit and component tests do not require operational search indices. Live integration tests may report skips when their endpoints are not configured; skipped tests are not evidence of successful provider verification.
+
+See [docs/legacy/query-compatibility.md](docs/legacy/query-compatibility.md) for simple-query compatibility evidence and reproduction commands.
 
 ```bash
 dotnet restore SearchService.slnx
-dotnet build SearchService.slnx -c Release --no-restore
-dotnet test SearchService.slnx -c Release --no-restore
-dotnet format SearchService.slnx --verify-no-changes --no-restore
+dotnet build SearchService.slnx -c Release --no-restore -m:1
+dotnet test SearchService.slnx -c Release --no-build -m:1
+dotnet format SearchService.slnx --no-restore --verify-no-changes
 ```
 
-Formatting rules are defined in `.editorconfig`, common build settings in `Directory.Build.props`, and central NuGet package versions in `Directory.Packages.props`. Tests run without OpenSearch or Paperless.
+Formatting rules are defined in `.editorconfig`, common build settings in `Directory.Build.props`, and central package versions in `Directory.Packages.props`.
 
 ## GitLab CI
 
@@ -345,11 +408,16 @@ Keep new implementation aligned with the responsibility boundaries above. Add in
 
 ## Roadmap / not yet implemented
 
-- Search query endpoint and Paperless-compatible query translation.
-- Approval and implementation of the proposed SearchDocument and UPSERT/DELETE contracts.
-- Asynchronous indexing and full rebuild/recovery.
-- Paperless Search ACL integration and authoritative permission filtering.
-- Expanded search tests, observability, and deployment automation.
+- **US-034 — Core Search Indexing:** Canonical UPSERT/DELETE operations are implemented. End-to-end event consumption, reconciliation, rebuild and production consistency remain separate US-037/047 work.
+- **US-035 — Search Query Functionality:** The agreed candidate-query subset is implemented and verified as summarized above. Optional fuzzy-enabled Paperless configurations using `ADVANCED_FUZZY_SEARCH_THRESHOLD` are explicitly out of scope; the default non-fuzzy behavior is the target. Compatibility evidence is representative, not exhaustive.
+- **US-036 — Additional Search Capabilities:** Highlights, autocomplete, and MORE_LIKE functionality.
+- **US-037/US-047 — Asynchronous Projection and Indexing:** Reliable event publication, delivery, recovery, and rebuild workflows.
+- **US-038 — Paperless Search Integration:** ACL integration, candidate enrichment, authoritative permission filtering, and legacy-compatible public search behavior.
+- **US-039/US-040 — Validation and Cutover:** End-to-end compatibility, operational verification, and controlled legacy search retirement.
+- **US-049 — Service-to-Service Security:** Approved service authentication and authorization integration.
+- Production eventing, migration/cutover, ACL authorization integration, US-049 service authentication, observability, and deployment automation.
+
+Operational cutover still requires authenticated ACL integration, document synchronization, authoritative authorization, and end-to-end verification.
 
 ## References
 

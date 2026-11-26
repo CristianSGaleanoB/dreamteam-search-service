@@ -77,6 +77,13 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
                 body["search_deleted"] = item.Operation == IndexingOperation.Delete;
                 body["search_event_id"] = item.EventId.ToString();
                 body["search_event_hash"] = hash;
+                if (item.Operation == IndexingOperation.Upsert && generation.SupportsTimestampSort)
+                {
+                    body["added_epoch_micros"] = item.AddedEpochMicroseconds
+                        ?? throw new InvalidOperationException("Validated added timestamp is missing.");
+                    body["modified_epoch_micros"] = item.ModifiedEpochMicroseconds
+                        ?? throw new InvalidOperationException("Validated modified timestamp is missing.");
+                }
                 if (await _indexManager.ValidateWriteTargetAsync(_writeAlias, cancellationToken) != generation)
                 {
                     return IndexingOutcome.IncompatibleDestination;

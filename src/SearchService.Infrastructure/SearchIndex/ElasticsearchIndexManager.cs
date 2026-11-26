@@ -9,6 +9,8 @@ using SearchService.Infrastructure.SearchEngine;
 namespace SearchService.Infrastructure.SearchIndex;
 
 public sealed class SearchIndexException(string message) : Exception(message);
+internal sealed record SearchWriteTarget(string Index, bool SupportsTimestampSort);
+
 internal sealed class SearchIndexInspectionException(HttpStatusCode status) : Exception
 {
     internal HttpStatusCode Status { get; } = status;
@@ -46,7 +48,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
     public Task PrepareGenerationAsync(string index, CancellationToken cancellationToken)
         => EnsureAsync(index, null, null, cancellationToken);
 
-    internal async Task<string> ValidateWriteTargetAsync(string alias, CancellationToken cancellationToken)
+    internal async Task<SearchWriteTarget> ValidateWriteTargetAsync(string alias, CancellationToken cancellationToken)
     {
         ValidateName(alias);
         using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
@@ -76,8 +78,8 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         {
             throw new SearchIndexInspectionException(current.StatusCode);
         }
-        await ValidateExistingAsync(current, index, cancellationToken);
-        return index;
+        var version = await ValidateExistingAsync(current, index, cancellationToken);
+        return new SearchWriteTarget(index, version == SearchIndexDefinition.Version);
     }
 
     private async Task EnsureAsync(string index, string? readAlias, string? writeAlias, CancellationToken cancellationToken)
@@ -324,19 +326,26 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         }
     }
 
-    private async Task ValidateExistingAsync(HttpResponseMessage response, string index, CancellationToken cancellationToken)
+    private async Task<string> ValidateExistingAsync(HttpResponseMessage response, string index, CancellationToken cancellationToken)
     {
         try
         {
             var existing = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?[index];
-            var required = SearchIndexDefinition.Create(searchLanguage);
+            var versionNode = existing?["mappings"]?["_meta"]?["paperless_schema_version"];
+            string? version = versionNode is JsonValue jsonValue && jsonValue.TryGetValue<string>(out var value) ? value : null;
+            var required = version switch
+            {
+                "2" => SearchIndexDefinition.CreateVersion2(searchLanguage),
+                SearchIndexDefinition.Version => SearchIndexDefinition.Create(searchLanguage),
+                _ => null,
+            };
             var blocks = existing?["settings"]?["index"]?["blocks"];
             if (new[] { "read", "write", "read_only", "read_only_allow_delete", "metadata" }.Any(name =>
                 string.Equals(blocks?[name]?.ToString(), "true", StringComparison.OrdinalIgnoreCase)))
             {
                 throw new SearchIndexException("Search index is blocked for writing; remove the block before retrying.");
             }
-            if (existing is null
+            if (existing is null || required is null
                 || !Contains(existing["mappings"], required["mappings"])
                 || existing["mappings"]?["_source"]?["enabled"]?.GetValue<bool>() == false
                 || existing["mappings"]?["_source"]?["mode"] is not null
@@ -348,7 +357,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
             {
                 throw new SearchIndexException("Existing search index has incompatible mappings.");
             }
-
+            return version!;
         }
         catch (JsonException)
         {

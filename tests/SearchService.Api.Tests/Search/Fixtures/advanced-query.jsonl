@@ -1,0 +1,177 @@
+{"query":"invoice","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Boost",2.0,["Term","title","invoice"]],["Term","content","invoice"],["Term","correspondent","invoice"],["Term","document_type","invoice"],["Term","tag","invoice"]]}
+{"query":"title:a OR title:b AND title:c","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Term","title","a"],["And",["Term","title","b"],["Term","title","c"]]]}
+{"query":"title:a OR title:b title:c","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Term","title","a"],["Term","title","b"]],["Term","title","c"]]}
+{"query":"title:a title:b OR title:c","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","title","a"],["Or",["Term","title","b"],["Term","title","c"]]]}
+{"query":"title:(a OR content:b) NOT secret","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Term","title","a"],["Term","content","b"]],["Not",["Or",["Boost",2.0,["Term","title","secret"]],["Term","content","secret"],["Term","correspondent","secret"],["Term","document_type","secret"],["Term","tag","secret"]]]]}
+{"query":"NOT (title:東京 OR content:\"大阪 京都\")","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Not",["Or",["Term","title","東京"],["Phrase","content","大阪 京都","1"]]]}
+{"query":"invoice -secret","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","invoice"]],["Term","content","invoice"],["Term","correspondent","invoice"],["Term","document_type","invoice"],["Term","tag","invoice"]],["Or",["Boost",2.0,["Term","title","-secret"]],["Term","content","-secret"],["Term","correspondent","-secret"],["Term","document_type","-secret"],["Term","tag","-secret"]]]}
+{"query":"a and b or not","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","a"]],["Term","content","a"],["Term","correspondent","a"],["Term","document_type","a"],["Term","tag","a"]],["Or",["Boost",2.0,["Term","title","and"]],["Term","content","and"],["Term","correspondent","and"],["Term","document_type","and"],["Term","tag","and"]],["Or",["Boost",2.0,["Term","title","b"]],["Term","content","b"],["Term","correspondent","b"],["Term","document_type","b"],["Term","tag","b"]],["Or",["Boost",2.0,["Term","title","or"]],["Term","content","or"],["Term","correspondent","or"],["Term","document_type","or"],["Term","tag","or"]],["Or",["Boost",2.0,["Term","title","not"]],["Term","content","not"],["Term","correspondent","not"],["Term","document_type","not"],["Term","tag","not"]]]}
+{"query":"title:a ANDNOT content:b","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["AndNot",["Term","title","a"],["Term","content","b"]]}
+{"query":"title:a ANDMAYBE content:b","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["AndMaybe",["Term","title","a"],["Term","content","b"]]}
+{"query":"title:a REQUIRE content:b","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Require",["Term","title","a"],["Term","content","b"]]}
+{"query":"(title:a OR content:b)^3","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Boost",3.0,["Or",["Term","title","a"],["Term","content","b"]]]}
+{"query":"title:a^2","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Boost",2.0,["Term","title","a"]]}
+{"query":"\"one two\"~4","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Boost",2.0,["Phrase","title","one two","4"]],["Phrase","content","one two","4"],["Phrase","correspondent","one two","4"],["Phrase","document_type","one two","4"],["Phrase","tag","one two","4"]]}
+{"query":"tag:bills,,unpaid","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","tag","bills"],["Term","tag","unpaid"]]}
+{"query":"tag:'bills,unpaid'","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Term","tag","bills,unpaid"]}
+{"query":"notes:body notes.user:ada","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","notes.note","body"],["Term","notes.user","ada"]]}
+{"query":"custom_fields:x custom_fields.name:amount","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","custom_fields.value","x"],["Term","custom_fields.name","amount"]]}
+{"query":"type:bill path:shelf","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","document_type","bill"],["Term","storage_path","shelf"]]}
+{"query":"notes.unknown:foo","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Boost",2.0,["Term","title","notes.unknown:foo"]],["Term","content","notes.unknown:foo"],["Term","correspondent","notes.unknown:foo"],["Term","document_type","notes.unknown:foo"],["Term","tag","notes.unknown:foo"]]}
+{"query":"foo:\"bar baz\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Boost",2.0,["Phrase","title","foo:bar baz","1"]],["Phrase","content","foo:bar baz","1"],["Phrase","correspondent","foo:bar baz","1"],["Phrase","document_type","foo:bar baz","1"],["Phrase","tag","foo:bar baz","1"]]}
+{"query":"title: a","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","title:"]],["Term","content","title:"],["Term","correspondent","title:"],["Term","document_type","title:"],["Term","tag","title:"]],["Or",["Boost",2.0,["Term","title","a"]],["Term","content","a"],["Term","correspondent","a"],["Term","document_type","a"],["Term","tag","a"]]]}
+{"query":"a (b OR c","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","a"]],["Term","content","a"],["Term","correspondent","a"],["Term","document_type","a"],["Term","tag","a"]],["Or",["Boost",2.0,["Term","title","b"]],["Term","content","b"],["Term","correspondent","b"],["Term","document_type","b"],["Term","tag","b"],["Boost",2.0,["Term","title","c"]],["Term","content","c"],["Term","correspondent","c"],["Term","document_type","c"],["Term","tag","c"]]]}
+{"query":"title:x OR (title:y title:z","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Term","title","x"],["Term","title","y"]],["Term","title","z"]]}
+{"query":"title:a ) title:b","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","title","a"],["Term","title","b"]]}
+{"query":"\"not closed","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","\"not"]],["Term","content","\"not"],["Term","correspondent","\"not"],["Term","document_type","\"not"],["Term","tag","\"not"]],["Or",["Boost",2.0,["Term","title","closed"]],["Term","content","closed"],["Term","correspondent","closed"],["Term","document_type","closed"],["Term","tag","closed"]]]}
+{"query":"title:\"a\\\"b\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Phrase","title","a\\","1"],["Or",["Boost",2.0,["Term","title","b\""]],["Term","content","b\""],["Term","correspondent","b\""],["Term","document_type","b\""],["Term","tag","b\""]]]}
+{"query":"title:x\\ y","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","title","x\\"],["Or",["Boost",2.0,["Term","title","y"]],["Term","content","y"],["Term","correspondent","y"],["Term","document_type","y"],["Term","tag","y"]]]}
+{"query":"title:copy*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Prefix","title","copy*"]}
+{"query":"checksum:9F86*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Prefix","checksum","9F86*"]}
+{"query":"title:20[!0-3]?","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Glob","title","20[!0-3]?"]}
+{"query":"title:ab[1-3]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidPattern","title"]]}
+{"query":"title:[z-a]*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Glob","title","[z-a]*"]}
+{"query":"title:[abc*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Glob","title","[abc*"]}
+{"query":"title:\"20[0-8]\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Phrase","title","20[0-8]","1"]}
+{"query":"notes:pre*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidPattern","notes.note"]]}
+{"query":"asn:0*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidPattern","asn"]]}
+{"query":"created:*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","created"]]}
+{"query":"*:*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["All"]}
+{"query":"*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Boost",2.0,["Exists","title"]],["Exists","content"],["Exists","correspondent"],["Exists","document_type"],["Exists","tag"]]}
+{"query":"asn:*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Exists","asn"]}
+{"query":"notes:*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Exists","notes.note"]}
+{"query":"title:*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Exists","title"]}
+{"query":"title:[a TO z]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","phase":"emit","expected":["Issues",["InvalidRange","title"]]}
+{"query":"asn:[TO 12}","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Number","asn",null,"12",true,false]}
+{"query":"asn:{0 tO]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Number","asn","0",null,false,true]}
+{"query":"asn:[ TO 5]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidNumber","asn"]]}
+{"query":"asn:[* TO 5]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidNumber","asn"]]}
+{"query":"asn:[TO]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Number","asn",null,null,true,true]}
+{"query":"asn:4294967296","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Number","asn","4294967296","4294967296",true,true]}
+{"query":"num_notes:18446744073709551615","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Number","num_notes","18446744073709551615","18446744073709551615",true,true]}
+{"query":"page_count:18446744073709551616","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidNumber","page_count"]]}
+{"query":"asn:-1","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidNumber","asn"]]}
+{"query":"asn:-0","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Number","asn","0","0",true,true]}
+{"query":"asn:+１_２","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Number","asn","12","12",true,true]}
+{"query":"asn:1.2","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidNumber","asn"]]}
+{"query":"asn:>2","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidNumber","asn"]]}
+{"query":"asn:\"12\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Number","asn","12","12",true,true]}
+{"query":"asn:x created:bad","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidNumber","asn"],["InvalidDate","created"]]}
+{"query":"created:2024","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","created","2024-01-01T00:00:00.000000Z","2025-01-01T00:00:00.000000Z",true,false]}
+{"query":"created:2024-02","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","created","2024-02-01T00:00:00.000000Z","2024-03-01T00:00:00.000000Z",true,false]}
+{"query":"created:20240229","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","created","2024-02-29T00:00:00.000000Z","2024-03-01T00:00:00.000000Z",true,false]}
+{"query":"created:2023-02-29","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","created"]]}
+{"query":"added:20240310151230","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T19:12:30.000000Z","2024-03-10T19:12:31.000000Z",true,false]}
+{"query":"added:20240310151230123456","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T19:12:30.123456Z","2024-03-10T19:12:30.123456Z",true,true]}
+{"query":"added:2005-03-04T15:30:00Z","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:\"2005-03-04T15:30:00Z\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2005-03-04T15:30:00.000000Z","2005-03-04T15:30:01.000000Z",true,false]}
+{"query":"added:\"2024-03-10T02:30:00\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T07:30:00.000000Z","2024-03-10T07:30:01.000000Z",true,false]}
+{"query":"added:\"2024-11-03T01:30:00\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-11-03T05:30:00.000000Z","2024-11-03T05:30:01.000000Z",true,false]}
+{"query":"added:[\"2005-03-04\" to 2005-03-05]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:['2005-03-04' to 2005-03-05]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2005-03-04T05:00:00.000000Z","2005-03-06T05:00:00.000000Z",true,false]}
+{"query":"added:{2024 TO 2025}","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-01-01T05:00:00.000000Z","2026-01-01T05:00:00.000000Z",true,false]}
+{"query":"added:[ TO 2024-02]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added",null,"2024-03-01T05:00:00.000000Z",true,false]}
+{"query":"created:[TO]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","created",null,null,true,true]}
+{"query":"added:{now-1h TO now}","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T15:00:00.000000Z","2024-03-10T16:00:00.000000Z",false,false]}
+{"query":"added:[-1 week to now]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-03T17:00:00.000000Z","2024-03-10T16:00:00.000000Z",true,true]}
+{"query":"added:now","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T16:00:00.000000Z","2024-03-10T16:00:00.000000Z",true,true]}
+{"query":"modified:noon","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","modified","2024-03-10T16:00:00.000000Z","2024-03-10T16:00:00.000000Z",true,true]}
+{"query":"added:midnight","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T05:00:00.000000Z","2024-03-10T05:00:00.000000Z",true,true]}
+{"query":"added:today","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T05:00:00.000000Z","2024-03-11T04:00:00.000000Z",true,false]}
+{"query":"created:yesterday","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","created","2024-03-09T00:00:00.000000Z","2024-03-10T00:00:00.000000Z",true,false]}
+{"query":"added:tomorrow","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-11T04:00:00.000000Z","2024-03-12T04:00:00.000000Z",true,false]}
+{"query":"added:previous month","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-02-01T05:00:00.000000Z","2024-03-01T05:00:00.000000Z",true,false]}
+{"query":"added:this year","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-01-01T05:00:00.000000Z","2025-01-01T05:00:00.000000Z",true,false]}
+{"query":"added:previous year","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2023-01-01T05:00:00.000000Z","2024-01-01T05:00:00.000000Z",true,false]}
+{"query":"added:this month","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-01T05:00:00.000000Z","2024-04-01T04:00:00.000000Z",true,false]}
+{"query":"added:previous quarter","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2023-10-01T04:00:00.000000Z","2024-01-01T05:00:00.000000Z",true,false]}
+{"query":"added:previous week","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-02-26T05:00:00.000000Z","2024-03-04T05:00:00.000000Z",true,false]}
+{"query":"added:\"-1 week\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-03T17:00:00.000000Z","2024-03-03T17:00:00.000000Z",true,true]}
+{"query":"added:\"next monday\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-11T04:00:00.000000Z","2024-03-12T04:00:00.000000Z",true,false]}
+{"query":"added:\"last monday\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-04T05:00:00.000000Z","2024-03-05T05:00:00.000000Z",true,false]}
+{"query":"added:next monday","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:\"12 december 2019\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2019-12-12T05:00:00.000000Z","2019-12-13T05:00:00.000000Z",true,false]}
+{"query":"added:january","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-01-01T05:00:00.000000Z","2024-02-01T05:00:00.000000Z",true,false]}
+{"query":"added:\"today 12:30\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T16:30:00.000000Z","2024-03-10T16:31:00.000000Z",true,false]}
+{"query":"added:today invoice","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Date","added","2024-03-10T05:00:00.000000Z","2024-03-11T04:00:00.000000Z",true,false],["Or",["Boost",2.0,["Term","title","invoice"]],["Term","content","invoice"],["Term","correspondent","invoice"],["Term","document_type","invoice"],["Term","tag","invoice"]]]}
+{"query":"added:now-1M","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-02-10T17:00:00.000000Z","2024-02-10T17:00:00.000000Z",true,true]}
+{"query":"added:now-1m","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T15:59:00.000000Z","2024-03-10T15:59:00.000000Z",true,true]}
+{"query":"added:9999","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:2024-02-30","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"original_filename:invoice.pdf","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Term","original_filename","invoice.pdf"]}
+{"query":"tag:(\"a,b\" a,b)","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Phrase","tag","a,b","1"],["Term","tag","a"],["Term","tag","b"]]}
+{"query":"title:a OR AND content:b","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","title","a"],["Term","content","b"]]}
+{"query":"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Nothing"]}
+{"query":"   ","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Nothing"]}
+{"query":"()","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Nothing"]}
+{"query":"title:café","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Term","title","café"]}
+{"query":"added:today","instant":"2024-11-03T12:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-11-03T04:00:00.000000Z","2024-11-04T05:00:00.000000Z",true,false]}
+{"query":"added:today","instant":"2024-03-10T02:00:00+00:00","zone":"America/La_Paz","expected":["Date","added","2024-03-09T04:00:00.000000Z","2024-03-10T04:00:00.000000Z",true,false]}
+{"query":"added:today","instant":"2024-03-10T02:00:00+00:00","zone":"UTC","expected":["Date","added","2024-03-10T00:00:00.000000Z","2024-03-11T00:00:00.000000Z",true,false]}
+{"query":"unknown:title:x","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","unknown:"]],["Term","content","unknown:"],["Term","correspondent","unknown:"],["Term","document_type","unknown:"],["Term","tag","unknown:"]],["Term","title","x"]]}
+{"query":"title:content:x","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","title:"]],["Term","content","title:"],["Term","correspondent","title:"],["Term","document_type","title:"],["Term","tag","title:"]],["Term","content","x"]]}
+{"query":"title:(a OR content:b)","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Term","title","a"],["Term","content","b"]]}
+{"query":"a NOT NOT b","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","a"]],["Term","content","a"],["Term","correspondent","a"],["Term","document_type","a"],["Term","tag","a"]],["Or",["Boost",2.0,["Term","title","b"]],["Term","content","b"],["Term","correspondent","b"],["Term","document_type","b"],["Term","tag","b"]]]}
+{"query":"NOT (NOT a)","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Not",["Not",["Or",["Boost",2.0,["Term","title","a"]],["Term","content","a"],["Term","correspondent","a"],["Term","document_type","a"],["Term","tag","a"]]]]}
+{"query":"title:a OR *:*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["All"]}
+{"query":"NOT () title:x","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Term","title","x"]}
+{"query":"x OR () y","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","x"]],["Term","content","x"],["Term","correspondent","x"],["Term","document_type","x"],["Term","tag","x"]],["Or",["Boost",2.0,["Term","title","y"]],["Term","content","y"],["Term","correspondent","y"],["Term","document_type","y"],["Term","tag","y"]]]}
+{"query":"content:(a OR b","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Term","content","a"],["Boost",2.0,["Term","title","b"]],["Term","content","b"],["Term","correspondent","b"],["Term","document_type","b"],["Term","tag","b"]]}
+{"query":"title:\"foo bar","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","title","\"foo"],["Or",["Boost",2.0,["Term","title","bar"]],["Term","content","bar"],["Term","correspondent","bar"],["Term","document_type","bar"],["Term","tag","bar"]]]}
+{"query":"[a-z]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidPattern","title"],["InvalidPattern","content"],["InvalidPattern","correspondent"],["InvalidPattern","document_type"],["InvalidPattern","tag"]]}
+{"query":"content:one AND (title:東京 OR NOT title:\"大阪 京都\")","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Term","content","one"],["Or",["Term","title","東京"],["Not",["Phrase","title","大阪 京都","1"]]]]}
+{"query":"title:東* OR custom_fields:京都","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Prefix","title","東*"],["Term","custom_fields.value","京都"]]}
+{"query":"original_filename:📚","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Term","original_filename","📚"]}
+{"query":"added:today 2024","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Date","added","2024-03-10T05:00:00.000000Z","2024-03-11T04:00:00.000000Z",true,false],["Or",["Boost",2.0,["Term","title","2024"]],["Term","content","2024"],["Term","correspondent","2024"],["Term","document_type","2024"],["Term","tag","2024"]]]}
+{"query":"added:2024 01","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:today 12:30","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:12 december 2019 invoice","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:now to tomorrow","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:\"29 february\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-02-29T05:00:00.000000Z","2024-03-01T05:00:00.000000Z",true,false]}
+{"query":"added:\"december 2019\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2019-12-01T05:00:00.000000Z","2020-01-01T05:00:00.000000Z",true,false]}
+{"query":"added:\"12:30\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T16:30:00.000000Z","2024-03-10T16:31:00.000000Z",true,false]}
+{"query":"added:\"today noon\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T16:00:00.000000Z","2024-03-10T16:00:00.000000Z",true,true]}
+{"query":"added:[december to january]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2023-12-01T05:00:00.000000Z","2024-02-01T05:00:00.000000Z",true,false]}
+{"query":"added:[november to 2019-10-01]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2018-11-01T04:00:00.000000Z","2019-10-02T04:00:00.000000Z",true,false]}
+{"query":"added:{now to now-1h}","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T15:00:00.000000Z","2024-03-10T16:00:00.000000Z",false,false]}
+{"query":"added:2024-03-10T15","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T19:00:00.000000Z","2024-03-10T20:00:00.000000Z",true,false]}
+{"query":"added:\"2024-03-10T15:12:30.123456Z\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T15:12:30.123456Z","2024-03-10T15:12:30.123456Z",true,true]}
+{"query":"added:\"2024-03-10T15:12:30.123Z\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:\"2024-03-10T15:12:30+02:00\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"created:\"now\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","created","2024-03-10T00:00:00.000000Z","2024-03-10T00:00:00.000000Z",true,true]}
+{"query":"added:now 2024","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"title:a ANDNOT title:b ANDMAYBE content:c REQUIRE tag:d","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Require",["AndMaybe",["AndNot",["Term","title","a"],["Term","title","b"]],["Term","content","c"]],["Term","tag","d"]]}
+{"query":"title:\"z\"~321","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Phrase","title","z","321"]}
+{"query":"a ^2","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Term","title","a"]],["Term","content","a"],["Term","correspondent","a"],["Term","document_type","a"],["Term","tag","a"]],["Or",["Boost",2.0,["Term","title","^2"]],["Term","content","^2"],["Term","correspondent","^2"],["Term","document_type","^2"],["Term","tag","^2"]]]}
+{"query":"😀:xyz","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Boost",2.0,["Term","title","😀:xyz"]],["Term","content","😀:xyz"],["Term","correspondent","😀:xyz"],["Term","document_type","😀:xyz"],["Term","tag","😀:xyz"]]}
+{"query":"created:today 123","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Date","created","2024-03-10T00:00:00.000000Z","2024-03-11T00:00:00.000000Z",true,false],["Or",["Boost",2.0,["Term","title","123"]],["Term","content","123"],["Term","correspondent","123"],["Term","document_type","123"],["Term","tag","123"]]]}
+{"query":"a**b*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Or",["Boost",2.0,["Glob","title","a**"]],["Glob","content","a**"],["Glob","correspondent","a**"],["Glob","document_type","a**"],["Glob","tag","a**"]],["Or",["Boost",2.0,["Prefix","title","b*"]],["Prefix","content","b*"],["Prefix","correspondent","b*"],["Prefix","document_type","b*"],["Prefix","tag","b*"]]]}
+{"query":"title:\"quick brown\"*","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Prefix","title","quick brown*"]}
+{"query":"title:a*'b'","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Glob","title","a*b"]}
+{"query":"added:12:30","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T16:30:00.000000Z","2024-03-10T16:31:00.000000Z",true,false]}
+{"query":"title:\"[\" asn:[1 to 3]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["And",["Phrase","title","[","1"],["Number","asn","1","3",true,true]]}
+{"query":"created:[9999 TO]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","created","9999-01-01T00:00:00.000000Z",null,true,true]}
+{"query":"created:[TO 9999]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","created"]]}
+{"query":"*:x","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Or",["Boost",2.0,["Term","title","*:x"]],["Term","content","*:x"],["Term","correspondent","*:x"],["Term","document_type","*:x"],["Term","tag","*:x"]]}
+{"query":"asn:x ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((x)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) created:bad","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidNumber","asn"],["TooDeep",null],["InvalidDate","created"]]}
+{"query":"title:[a TO z] asn:x","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","phase":"emit","expected":["Issues",["InvalidNumber","asn"]]}
+{"query":"*:* OR title:[a TO z]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","phase":"emit","expected":["All"]}
+{"query":"[a TO z]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","phase":"emit","expected":["Issues",["InvalidRange","title"]]}
+{"query":"custom_fields.value:[a to b]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","phase":"emit","expected":["Issues",["InvalidRange","custom_fields.value"]]}
+{"query":"added:[2024 to now]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T05:00:00.000000Z","2024-03-10T16:00:00.000000Z",true,true]}
+{"query":"added:[2024 to 2024-03-02]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-02T05:00:00.000000Z","2024-03-03T05:00:00.000000Z",true,false]}
+{"query":"added:[2024-03 to 2024-03-02]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-01T05:00:00.000000Z","2024-03-03T05:00:00.000000Z",true,false]}
+{"query":"added:[now to 2024]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T16:00:00.000000Z","2024-03-11T04:00:00.000000Z",true,false]}
+{"query":"added:[2024 to 2024-09]","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-09-01T04:00:00.000000Z","2024-10-01T04:00:00.000000Z",true,false]}
+{"query":"added:now+3000000000s","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2119-04-04T21:20:00.000000Z","2119-04-04T21:20:00.000000Z",true,true]}
+{"query":"added:NOW-1M","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:\"8:30 pm\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-11T00:30:00.000000Z","2024-03-11T00:31:00.000000Z",true,false]}
+{"query":"added:\"1:30\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:\"01:30:01.1\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T06:30:01.000001Z","2024-03-10T06:30:01.000001Z",true,true]}
+{"query":"added:\"01pm\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:\"next tu\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-12T04:00:00.000000Z","2024-03-13T04:00:00.000000Z",true,false]}
+{"query":"added:\"-1wk 2days\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-01T17:00:00.000000Z","2024-03-01T17:00:00.000000Z",true,true]}
+{"query":"added:-1M","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T15:59:00.000000Z","2024-03-10T15:59:00.000000Z",true,true]}
+{"query":"added:\" to now\"","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:now+9999999999999999999999999999999999999s","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Issues",["InvalidDate","added"]]}
+{"query":"added:-","instant":"2024-03-10T16:00:00+00:00","zone":"America/New_York","expected":["Date","added","2024-03-10T16:00:00.000000Z","2024-03-10T16:00:00.000000Z",true,true]}

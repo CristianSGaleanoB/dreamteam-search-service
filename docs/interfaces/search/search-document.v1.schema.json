@@ -165,11 +165,17 @@
     },
     "modified": {
       "type": "string",
-      "format": "date-time"
+      "format": "date-time",
+      "maxLength": 32,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?([Zz]|[+-][0-9]{2}:[0-9]{2})$",
+      "description": "RFC 3339 instant with at most six fractional digits, normalized and validated within UTC years 0001–9999."
     },
     "added": {
       "type": "string",
-      "format": "date-time"
+      "format": "date-time",
+      "maxLength": 32,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?([Zz]|[+-][0-9]{2}:[0-9]{2})$",
+      "description": "RFC 3339 instant with at most six fractional digits, normalized and validated within UTC years 0001–9999."
     }
   },
   "required": [

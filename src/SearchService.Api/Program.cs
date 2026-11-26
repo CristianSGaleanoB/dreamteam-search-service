@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using SearchService.Api;
 using SearchService.Infrastructure.SearchEngine;
 using SearchService.Infrastructure.SearchIndex;
 
@@ -20,7 +21,7 @@ if (initializeIndex || prepareIndex)
             app.Services.GetRequiredService<ISearchEngineTransport>(),
             app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SearchEngineOptions>>());
         var bootstrap = new SearchIndexBootstrap(health, app.Services.GetRequiredService<ElasticsearchIndexManager>());
-        var index = builder.Configuration["SearchIndex:Name"] ?? "paperless-search-v2-000001";
+        var index = builder.Configuration["SearchIndex:Name"] ?? "paperless-search-v3-000001";
         if (prepareIndex)
         {
             await bootstrap.RunAsync(index, null, null, CancellationToken.None);
@@ -55,6 +56,7 @@ if (initializeIndex || prepareIndex)
 }
 
 app.MapControllers();
+app.MapPost("/api/v1/search/candidates", (Delegate)CandidateEndpoint.HandleAsync);
 
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });

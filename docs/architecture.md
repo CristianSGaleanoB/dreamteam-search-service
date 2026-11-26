@@ -10,23 +10,23 @@ paperless-ngx repository
 │   └── Future Search-facing legacy adapter / delegation point
 └── PaperlessAcl/ (.NET application, separate runtime)
     ├── PaperlessAcl.Search/       # Search ACL implementation location
-    └── PaperlessAcl.Service/      # HTTP host; currently maps OCR endpoints only
+    └── PaperlessAcl.Service/      # HTTP host; Search query route awaits integration
 
 search-service repository (.NET 10)
 ├── SearchService.Api/             # HTTP API and composition root
 ├── SearchService.Application/     # Query/indexing use cases and ports
 ├── SearchService.Domain/          # Search domain types and invariants
-└── SearchService.Infrastructure/  # OpenSearch and messaging adapters
+└── SearchService.Infrastructure/  # Engine and messaging adapters
 ```
 
-A directory inside the Paperless repository is **not** necessarily part of the Django process. Current OCR ACL infrastructure builds the `acl` Docker service from `PaperlessAcl/`, runs an independent ASP.NET application, and is called by Python over HTTP. The Search ACL should reuse that organization as approved for the project, while its implementation is still pending.
+A directory inside the Paperless repository is **not** necessarily part of the Django process. Current OCR ACL infrastructure builds the `acl` Docker service from `PaperlessAcl/`, runs an independent ASP.NET application, and is called by Python over HTTP. The Search ACL should reuse that organization as approved for the project, with a query client available on the US-045 feature revision.
 
 ## Query flow (target)
 
 1. Paperless receives a search request and applies legacy-compatible validation and seed-document authorization.
 2. Its Search-facing adapter delegates to `PaperlessAcl.Search` via the agreed internal transport.
 3. The Search ACL maps the legacy request to a versioned Search API contract, applies client timeouts/error translation, and calls Search Service.
-4. Search Service queries OpenSearch and returns ordered **candidate root document IDs** with optional relevance/highlight metadata.
+4. Search Service queries the configured engine and returns ordered **candidate root document IDs** with optional score and absolute candidate rank.
 5. Paperless filters candidates against current authoritative permissions, handles authorized count/pagination, hydrates documents, and serializes its normal API response.
 
 **Privacy exception:** autocomplete returns words, not documents; it needs an authorization-safe protocol to avoid leaking terms from private documents. This is an unresolved US024 design point.
@@ -36,18 +36,18 @@ A directory inside the Paperless repository is **not** necessarily part of the D
 1. A Paperless document/root changes in a way that affects the searchable projection.
 2. Paperless creates a SearchDocument snapshot and an UPSERT/DELETE event using versioned contracts; the commit/publication reliability boundary must be designed.
 3. The planned Search ACL publishing path sends the event through the approved asynchronous transport.
-4. Search Service validates the envelope, applies revision/idempotency rules, and updates its derived OpenSearch index.
+4. Search Service validates the envelope, applies revision/idempotency rules, and updates its derived search index.
 5. Rebuild/reconciliation uses authoritative Paperless data; Search remains derived state.
 
-**Open design:** broker, guaranteed publication, revision allocation, delete tombstones, retry/dead-letter ownership, and replay mechanics are not yet approved.
+**Open design:** reliable publication on Valkey Streams, revision allocation, delete tombstones, retry/dead-letter ownership, and replay mechanics are not yet approved.
 
 ## Current code versus target
 
 | Component | Observed state | Target responsibility |
 | --- | --- | --- |
-| Search Service (.NET) | Skeleton, `GET /health`, one xUnit health test, Docker and CI | Implement query and indexing capabilities in later stories |
+| Search Service (.NET) | Candidate models, validation, isolated orchestration and `GET /health` | Implement query and indexing capabilities in later stories |
 | Paperless Search | Local Tantivy backend and existing search APIs | Maintain behavior during Strangler Fig cutover |
-| `PaperlessAcl.Search` | Interface, basic records, success-returning stub | Real mapping, query client, indexing publisher, typed error handling |
+| `PaperlessAcl.Search` | US-045 query HTTP adapter, validation and typed outcomes at `98fcb95` | Integrate query delegation and event publication |
 | `PaperlessAcl.Service` | Registers OCR dependencies and maps OCR endpoints | Host Search ACL endpoints when implemented |
 | Paperless OCR adapter | `AclOcrParser` delegates through HTTP behind feature flag | Reference pattern; not a Search implementation |
 | OCR event flow | Valkey Streams plus S3 and a temporary EchoWorker in the supplied compose | OCR-specific; does **not** constitute approval of Search transport |
@@ -55,8 +55,8 @@ A directory inside the Paperless repository is **not** necessarily part of the D
 ## Separation of stories
 
 - **US024 — Contracts:** specify schemas, examples, operation inventory, semantics, and validation. No live integration.
-- **Future Search ACL story:** implement ACL mapping, clients, asynchronous publishing, error handling, and tests inside `PaperlessAcl`.
-- **Search Service implementation stories:** implement OpenSearch indexing, queries, index management, and asynchronous consumption.
+- **Search ACL:** distinguish the implemented query client from host integration and future asynchronous publishing.
+- **Search Service implementation stories:** implement provider-specific indexing, queries, index management, and asynchronous consumption.
 - **US038 — Monolith integration:** connect actual Paperless Search read/write call sites to the new ACL and preserve authorization/fallback.
 
 ## Architecture guardrails

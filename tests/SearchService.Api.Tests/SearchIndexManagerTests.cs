@@ -40,6 +40,9 @@ public class SearchIndexManagerTests
         var creation = Assert.Single(transport.Requests, request => request.Method == HttpMethod.Put && request.Path == "paperless-search-v1-000001");
         var body = JsonNode.Parse(creation.Body!)!;
         Assert.NotNull(body["mappings"]!["properties"]!["root_id"]);
+        Assert.Equal("3", body["mappings"]!["_meta"]!["paperless_schema_version"]!.GetValue<string>());
+        Assert.Equal("long", (string?)body["mappings"]!["properties"]!["added_epoch_micros"]!["type"]);
+        Assert.Equal("long", (string?)body["mappings"]!["properties"]!["modified_epoch_micros"]!["type"]);
         Assert.Equal("2", body["mappings"]!["_meta"]!["paperless_analyzer_version"]!.GetValue<string>());
         Assert.Contains(transport.Requests, request => request.Method == HttpMethod.Post && request.Path == "_aliases");
         Assert.Contains(transport.Requests, request => request.Path == ".paperless-search-role-read");

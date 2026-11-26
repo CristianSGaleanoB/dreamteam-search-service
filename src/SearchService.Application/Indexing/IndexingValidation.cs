@@ -6,7 +6,8 @@ namespace SearchService.Application.Indexing;
 
 public enum IndexingOperation { Upsert, Delete }
 
-public sealed record ValidatedIndexingEvent(Guid EventId, IndexingOperation Operation, long RootDocumentId, long Revision, JsonElement Envelope);
+public sealed record ValidatedIndexingEvent(Guid EventId, IndexingOperation Operation, long RootDocumentId, long Revision,
+    JsonElement Envelope, long? AddedEpochMicroseconds = null, long? ModifiedEpochMicroseconds = null);
 
 public static class IndexingValidation
 {
@@ -40,6 +41,8 @@ public static class IndexingValidation
             return false;
         }
 
+        long? addedEpochMicroseconds = null;
+        long? modifiedEpochMicroseconds = null;
         if (operation == IndexingOperation.Upsert)
         {
             var payload = envelope.GetProperty("payload");
@@ -54,9 +57,17 @@ public static class IndexingValidation
             {
                 return false;
             }
+            if (!SearchTimestamp.TryParseEpochMicroseconds(payload.GetProperty("added").GetString(), out var added)
+                || !SearchTimestamp.TryParseEpochMicroseconds(payload.GetProperty("modified").GetString(), out var modified))
+            {
+                return false;
+            }
+            addedEpochMicroseconds = added;
+            modifiedEpochMicroseconds = modified;
         }
 
-        value = new ValidatedIndexingEvent(eventId, operation.Value, id, revision, envelope.Clone());
+        value = new ValidatedIndexingEvent(eventId, operation.Value, id, revision, envelope.Clone(),
+            addedEpochMicroseconds, modifiedEpochMicroseconds);
         return true;
     }
 

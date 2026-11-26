@@ -2,16 +2,18 @@ openapi: 3.1.0
 info:
   title: Search Service Internal Query API
   version: 1.0.0-draft
-  description: PROPOSED FOR REVIEW. Internal ACL-to-Search contract; no endpoint is implemented. Authentication
-    mechanism, autocomplete, pagination, counts and relevance tolerances remain open. Only Paperless decides document
-    visibility. All examples contain fictional data. Every operation requires an authenticated internal service
-    caller; the authentication mechanism is not yet selected. Root and seed IDs are positive numeric Paperless primary
-    keys. Future ownerId, viewerUserIds and viewerGroupIds are also numeric Paperless IDs and are not inputs to
-    this query API. Clients must preserve 64-bit integer precision. Operational integration requires authenticated,
-    authorized service-to-service access. The concrete IAM mechanism is pending; no OpenAPI securitySchemes or security
-    requirements are formally defined here, so generated clients and validators cannot enforce authentication. This
-    draft does not claim authentication is implemented. No end-user identity is required by these operations; Paperless
-    retains end-user authorization.
+  description: PROPOSED FOR REVIEW. The internal Search Service candidate endpoint is implemented; this draft does not
+    establish that the complete ACL-to-Search integration or its authentication is deployed. Auxiliary suggestion and
+    highlight operations, pagination policy, authorized counts and relevance tolerances remain open. Only Paperless
+    decides document visibility. All examples contain fictional data. Every operation requires an authenticated
+    internal service caller; the authentication mechanism is not yet selected. Root and seed IDs are positive numeric
+    Paperless primary keys. Future ownerId, viewerUserIds and viewerGroupIds are also numeric Paperless IDs and are not
+    inputs to this query API. Clients must preserve 64-bit integer precision. Operational integration requires
+    authenticated, authorized service-to-service access. The concrete IAM mechanism is pending; no OpenAPI
+    securitySchemes or security requirements are formally defined here, so generated clients and validators cannot
+    enforce authentication. The implemented candidate endpoint fails closed without a trusted caller feature; this
+    draft does not claim authentication middleware is implemented. No end-user identity is required by these
+    operations; Paperless retains end-user authorization.
 servers:
   - url: /
     description: Relative origin placeholder; deployments must configure the actual internal service origin.
