@@ -15,8 +15,12 @@ public class SearchApiContractTests
         Assert.Single(requirements);
         Assert.NotNull(requirements[0]!["searchServiceBearer"]);
         foreach (var path in ContractTestData.Api["paths"]!.AsObject())
+        {
             foreach (var operation in path.Value!.AsObject())
+            {
                 Assert.False(operation.Value!.AsObject().ContainsKey("security"));
+            }
+        }
     }
 
     [Theory]
