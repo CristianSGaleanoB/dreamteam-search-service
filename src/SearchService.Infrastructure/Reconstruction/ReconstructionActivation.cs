@@ -343,7 +343,7 @@ public sealed class ReconstructionActivation(
             using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
             var source = JsonNode.Parse(document.RootElement.GetProperty("_source").GetRawText())
                 ?? throw new InvalidDataException("Replacement document source is missing.");
-            var expectedProjection = SearchIndexingRepository.BuildProjection(item, true);
+            var expectedProjection = SearchIndexingRepository.BuildProjection(item, true, true);
             if (!JsonNode.DeepEquals(source, expectedProjection))
             {
                 throw new InvalidDataException("Replacement physical projection differs from the canonical snapshot event.");

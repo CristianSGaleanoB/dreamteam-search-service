@@ -191,7 +191,7 @@ public class SearchQueryAdapterTests
         using var transport = new SearchEngineTransport(client, Microsoft.Extensions.Options.Options.Create(
             new SearchEngineOptions { MaxResponseBytes = 32 }));
         var result = await new SearchQueryAdapter(transport).SearchAsync("fixture", Fragment(), 2, default);
-        Assert.Equal(EngineQueryFailure.TransportFailure, Assert.IsType<EngineQueryResult.Failure>(result).Kind);
+        Assert.Equal(EngineQueryFailure.ResponseTooLarge, Assert.IsType<EngineQueryResult.Failure>(result).Kind);
     }
 
     [Theory]

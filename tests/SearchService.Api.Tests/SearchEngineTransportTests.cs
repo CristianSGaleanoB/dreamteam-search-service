@@ -55,7 +55,7 @@ public class SearchEngineTransportTests
         }), maxResponseBytes: 32);
         using var request = new HttpRequestMessage(HttpMethod.Get, "/");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => transport.SendAsync(request, CancellationToken.None));
+        await Assert.ThrowsAsync<SearchEngineResponseLimitException>(() => transport.SendAsync(request, CancellationToken.None));
     }
 
     [Fact]

@@ -6,6 +6,9 @@ internal static class SearchIndexDefinition
 {
     internal const string Version = "3";
     internal const string AnalyzerVersion = "2";
+    internal const string AutocompleteVersion = "1";
+    internal const string AutocompleteField = "autocomplete_word";
+    private const string AutocompleteMeta = "paperless_autocomplete_version";
 
     // Tantivy's remove_long(129) counts UTF-8 bytes, not UTF-16 characters.
     private const string Utf8LengthPredicate = "int n=0; String t=token.getTerm().toString(); for (int i=0;i<t.length();i++) { int c=(int)t.charAt(i); if (c<128) { n++; } else if (c<2048) { n+=2; } else if (c>=55296 && c<=56319 && i+1<t.length()) { n+=4; i++; } else { n+=3; } } return n<129;";
@@ -30,6 +33,7 @@ internal static class SearchIndexDefinition
         }
 
         fields["checksum"] = Field("keyword");
+        fields[AutocompleteField] = Field("keyword");
         foreach (var name in new[] { "title", "content", "original_filename", "correspondent", "document_type", "storage_path", "tag", "note_text", "note_user", "custom_name", "custom_value" })
         {
             fields[name] = Field("text", "paperless_advanced");
@@ -115,7 +119,7 @@ internal static class SearchIndexDefinition
                     },
                 },
             },
-            ["mappings"] = new JsonObject { ["dynamic"] = "strict", ["_meta"] = new JsonObject { ["paperless_schema_version"] = Version, ["paperless_analyzer_version"] = AnalyzerVersion }, ["properties"] = fields },
+            ["mappings"] = new JsonObject { ["dynamic"] = "strict", ["_meta"] = new JsonObject { ["paperless_schema_version"] = Version, ["paperless_analyzer_version"] = AnalyzerVersion, [AutocompleteMeta] = AutocompleteVersion }, ["properties"] = fields },
         };
 
         if (stemmer is not null)
@@ -128,9 +132,19 @@ internal static class SearchIndexDefinition
         return definition;
     }
 
+    internal static bool HasAutocomplete(JsonNode? mappings) => mappings?["_meta"]?[AutocompleteMeta] is not null;
+
+    /// <summary>Generations created before autocomplete stay valid; they cannot serve suggestions.</summary>
+    internal static void RemoveAutocomplete(JsonObject definition)
+    {
+        definition["mappings"]!["_meta"]!.AsObject().Remove(AutocompleteMeta);
+        definition["mappings"]!["properties"]!.AsObject().Remove(AutocompleteField);
+    }
+
     internal static JsonObject CreateVersion2(string? language = null)
     {
         var definition = Create(language);
+        RemoveAutocomplete(definition);
         definition["mappings"]!["_meta"]!["paperless_schema_version"] = "2";
         definition["mappings"]!["properties"]!.AsObject().Remove("added_epoch_micros");
         definition["mappings"]!["properties"]!.AsObject().Remove("modified_epoch_micros");

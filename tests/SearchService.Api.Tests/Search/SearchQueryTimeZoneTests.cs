@@ -66,6 +66,9 @@ public sealed class SearchQueryTimeZoneTests
         public Task<CandidateResult> ExecuteAsync(TextCandidateRequest request, AdvancedQuery query,
             CandidateExecutionContext context, CancellationToken cancellationToken) => Record(context);
 
+        public Task<CandidateResult> ExecuteAsync(MoreLikeCandidateRequest request, CandidateExecutionContext context,
+            CancellationToken cancellationToken) => Record(context);
+
         private Task<CandidateResult> Record(CandidateExecutionContext context)
         {
             Context = context;

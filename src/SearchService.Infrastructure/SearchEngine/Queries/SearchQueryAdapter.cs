@@ -13,13 +13,15 @@ namespace SearchService.Infrastructure.SearchEngine.Queries;
 internal enum EngineQueryFailure
 {
     InvalidTarget, RejectedQuery, UnsupportedTranslation, AccessDenied, TargetUnavailable,
-    Overloaded, DependencyUnavailable, Timeout, IncompleteSearch, InvalidResponse, TransportFailure,
+    Overloaded, DependencyUnavailable, Timeout, IncompleteSearch, InvalidResponse, TransportFailure, ResponseTooLarge,
 }
 
 internal abstract record EngineQueryResult
 {
     internal sealed record Success(IReadOnlyList<string> EngineIds, long Total, bool TotalIsExact,
         List<JsonElement> SortValues, string? PitId) : EngineQueryResult;
+    /// <summary>A complete response whose shape the caller reads.</summary>
+    internal sealed record Document(JsonElement Root, string? PitId) : EngineQueryResult;
     internal sealed record Failure(EngineQueryFailure Kind, string? PitId = null) : EngineQueryResult;
 }
 
@@ -52,34 +54,55 @@ internal sealed class SearchQueryAdapter(ISearchEngineTransport transport, Guid?
         }
         var body = new JsonObject { ["query"] = query.DeepClone(), ["size"] = size, ["_source"] = false };
         if (sort is not null) { body["sort"] = CandidateOrdering.Build(sort); }
-        return await SendAsync($"{Uri.EscapeDataString(target)}/_search", body, size, false, cancellation);
+        return await SendAsync($"{Uri.EscapeDataString(target)}/_search", body, root => ReadHits(root, size, false, null),
+            false, cancellation);
     }
 
-    internal Task<EngineQueryResult> SearchSnapshotAsync(string pit, JsonObject query, CandidateSort sort, int size,
-        SnapshotPosition? position, CancellationToken cancellation)
+    internal static JsonObject Deleted() => new() { ["term"] = new JsonObject { ["search_deleted"] = true } };
+
+    /// <param name="known">A total already established, so the engine need not count again.</param>
+    internal Task<EngineQueryResult> SearchSnapshotAsync(string pit, JsonObject query, JsonArray sort, int size,
+        JsonElement? after, (long Total, bool Exact)? known, CancellationToken cancellation)
     {
-        var visibleMatches = new JsonObject
-        {
-            ["must"] = query,
-            ["must_not"] = new JsonObject { ["term"] = new JsonObject { ["search_deleted"] = true } },
-        };
         var body = new JsonObject
         {
-            ["query"] = new JsonObject { ["bool"] = visibleMatches },
+            ["query"] = new JsonObject { ["bool"] = new JsonObject { ["must"] = query, ["must_not"] = Deleted() } },
             ["size"] = size,
             ["_source"] = false,
-            ["sort"] = CandidateOrdering.Build(sort),
-            ["pit"] = new JsonObject { ["id"] = pit, ["keep_alive"] = SearchSnapshot.KeepAlive },
+            ["sort"] = sort,
+            ["pit"] = Pit(pit),
         };
-        if (position is not null)
-        {
-            body["search_after"] = JsonNode.Parse(position.After.GetRawText());
-            body["track_total_hits"] = false;
-        }
-        return SendAsync("_search?allow_partial_search_results=false", body, size, true, cancellation, position);
+        if (after is { } last) { body["search_after"] = JsonNode.Parse(last.GetRawText()); }
+        if (known is not null) { body["track_total_hits"] = false; }
+        return SendAsync(SnapshotPath, body, root => ReadHits(root, size, true, known), true, cancellation);
     }
 
-    private async Task<EngineQueryResult> SendAsync(string path, JsonObject body, int size, bool snapshot, CancellationToken cancellation, SnapshotPosition? position = null)
+    internal Task<EngineQueryResult> AggregateSnapshotAsync(string pit, JsonObject query, JsonObject aggregations,
+        CancellationToken cancellation)
+    {
+        var body = new JsonObject
+        {
+            ["query"] = query,
+            ["size"] = 0,
+            ["track_total_hits"] = false,
+            ["aggs"] = aggregations,
+            ["pit"] = Pit(pit),
+        };
+        return SendAsync(SnapshotPath, body, Raw, true, cancellation);
+    }
+
+    internal Task<EngineQueryResult> SearchDocumentsAsync(string alias, JsonObject body, CancellationToken cancellation) =>
+        SendAsync($"{Uri.EscapeDataString(alias)}/_search?allow_partial_search_results=false", body, Raw, false, cancellation);
+
+    private const string SnapshotPath = "_search?allow_partial_search_results=false";
+
+    private static JsonObject Pit(string id) => new() { ["id"] = id, ["keep_alive"] = SearchSnapshot.KeepAlive };
+
+    private static EngineQueryResult Raw(JsonElement root) => new EngineQueryResult.Document(root.Clone(),
+        root.TryGetProperty("pit_id", out var pit) ? pit.GetString() : null);
+
+    private async Task<EngineQueryResult> SendAsync(string path, JsonObject body, Func<JsonElement, EngineQueryResult> read,
+        bool snapshot, CancellationToken cancellation)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
         if (correlationId is { } id)
@@ -98,6 +121,7 @@ internal sealed class SearchQueryAdapter(ISearchEngineTransport transport, Guid?
             {
                 TimeoutException => EngineQueryFailure.Timeout,
                 SearchEngineConnectionException => EngineQueryFailure.DependencyUnavailable,
+                SearchEngineResponseLimitException => EngineQueryFailure.ResponseTooLarge,
                 _ => EngineQueryFailure.TransportFailure,
             });
         }
@@ -129,7 +153,7 @@ internal sealed class SearchQueryAdapter(ISearchEngineTransport transport, Guid?
                 var stream = await response.Content.ReadAsStreamAsync(cancellation);
                 using var document = await JsonDocument.ParseAsync(stream,
                     new JsonDocumentOptions { AllowDuplicateProperties = false }, cancellation);
-                var result = Read(document.RootElement, size, snapshot, position);
+                var result = Incomplete(document.RootElement) ?? read(document.RootElement);
                 if (snapshot && result is EngineQueryResult.Failure failure
                     && document.RootElement.TryGetProperty("pit_id", out var rotated) && rotated.ValueKind == JsonValueKind.String)
                 {
@@ -156,7 +180,7 @@ internal sealed class SearchQueryAdapter(ISearchEngineTransport transport, Guid?
         }
     }
 
-    private static EngineQueryResult Read(JsonElement root, int size, bool snapshot, SnapshotPosition? position)
+    private static EngineQueryResult.Failure? Incomplete(JsonElement root)
     {
         if (root.TryGetProperty("error", out _))
         {
@@ -181,11 +205,15 @@ internal sealed class SearchQueryAdapter(ISearchEngineTransport transport, Guid?
         {
             return new EngineQueryResult.Failure(EngineQueryFailure.IncompleteSearch);
         }
+        return null;
+    }
 
+    private static EngineQueryResult ReadHits(JsonElement root, int size, bool snapshot, (long Total, bool Exact)? known)
+    {
         var hitContainer = root.GetProperty("hits");
-        long totalHitsValue = position?.Total ?? hitContainer.GetProperty("total").GetProperty("value").GetInt64();
-        string? relation = position is null ? hitContainer.GetProperty("total").GetProperty("relation").GetString()
-            : position.Exact ? "eq" : "gte";
+        long totalHitsValue = known?.Total ?? hitContainer.GetProperty("total").GetProperty("value").GetInt64();
+        string? relation = known is null ? hitContainer.GetProperty("total").GetProperty("relation").GetString()
+            : known.Value.Exact ? "eq" : "gte";
         if (totalHitsValue < 0 || relation is not ("eq" or "gte"))
         {
             return new EngineQueryResult.Failure(EngineQueryFailure.InvalidResponse);

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using SearchService.Application.Indexing;
+using SearchService.Application.Search;
 using SearchService.Infrastructure.SearchEngine;
 
 namespace SearchService.Infrastructure.SearchIndex;
@@ -69,7 +70,7 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
                 }
                 else { return Classify(current.StatusCode); }
 
-                var body = BuildProjection(item, generation.SupportsTimestampSort);
+                var body = BuildProjection(item, generation.SupportsTimestampSort, generation.SupportsAutocomplete);
                 if (await _indexManager.ValidateWriteTargetAsync(_writeAlias, cancellationToken) != generation)
                 {
                     return IndexingOutcome.IncompatibleDestination;
@@ -102,7 +103,7 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
         }
     }
 
-    internal static JsonObject BuildProjection(ValidatedIndexingEvent item, bool supportsTimestampSort)
+    internal static JsonObject BuildProjection(ValidatedIndexingEvent item, bool supportsTimestampSort, bool supportsAutocomplete)
     {
         var body = item.Operation == IndexingOperation.Upsert
             ? JsonNode.Parse(item.Envelope.GetProperty("payload").GetRawText())!.AsObject()
@@ -119,8 +120,19 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
             body["modified_epoch_micros"] = item.ModifiedEpochMicroseconds
                 ?? throw new InvalidOperationException("Validated modified timestamp is missing.");
         }
+        if (item.Operation == IndexingOperation.Upsert && supportsAutocomplete)
+        {
+            var words = AutocompleteWords.Extract(AutocompleteSources(item.Envelope.GetProperty("payload")));
+            body[SearchIndexDefinition.AutocompleteField] = new JsonArray([.. words.Select(word => (JsonNode?)JsonValue.Create(word))]);
+        }
         return body;
     }
+
+    // The text legacy autocomplete read: not notes, custom fields, storage path or filename.
+    private static IEnumerable<string?> AutocompleteSources(JsonElement payload) =>
+        new[] { "title", "effectiveContent", "correspondent", "documentType" }
+            .Select(name => payload.GetProperty(name).GetString())
+            .Concat(payload.GetProperty("tags").EnumerateArray().Select(tag => tag.GetString()));
 
     private static IndexingOutcome Classify(HttpStatusCode status) => (int)status is 408 or 429 or >= 500
         ? IndexingOutcome.RetryableFailure : IndexingOutcome.TerminalFailure;

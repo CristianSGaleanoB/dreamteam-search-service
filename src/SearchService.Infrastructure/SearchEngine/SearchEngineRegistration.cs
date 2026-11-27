@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using SearchService.Application.Abstractions;
 using SearchService.Application.Indexing;
@@ -48,11 +49,20 @@ public static class SearchEngineRegistration
         SearchProvider Provider() => SearchEngineOptionsValidator.ParseProvider(configuration["SearchEngine:Provider"]);
         services.AddSingleton(_ => new CandidateCursor(configuration["CandidatePagination:Key"], Provider(),
             configuration["SearchIndex:ReadAlias"], configuration["SearchEngine:Endpoint"]));
-        services.AddTransient<ICandidateQueryExecutor>(provider => new CandidateQueryExecutor(
+        services.AddTransient(provider => new SearchReadSession(
             provider.GetRequiredService<ISearchEngineTransport>(), configuration["SearchIndex:ReadAlias"],
-            configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write", Provider(), provider.GetRequiredService<CandidateCursor>(),
-            configuration["SearchIndex:Language"]));
+            configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write", Provider(), configuration["SearchIndex:Language"]));
+        services.AddTransient<ICandidateQueryExecutor>(provider => new CandidateQueryExecutor(
+            provider.GetRequiredService<SearchReadSession>(), provider.GetRequiredService<CandidateCursor>()));
+        services.AddTransient<IHighlightQueryExecutor>(provider => new HighlightQueryExecutor(
+            provider.GetRequiredService<SearchReadSession>()));
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddTransient<ISuggestionQueryExecutor>(provider => new SuggestionQueryExecutor(
+            provider.GetRequiredService<SearchReadSession>(), new ProtectedTokens(configuration["CandidatePagination:Key"]),
+            configuration["SearchEngine:Endpoint"], provider.GetRequiredService<TimeProvider>()));
         services.AddTransient<CandidateSearch>();
+        services.AddTransient<HighlightSearch>();
+        services.AddTransient<SuggestionSearch>();
         return services;
     }
 }

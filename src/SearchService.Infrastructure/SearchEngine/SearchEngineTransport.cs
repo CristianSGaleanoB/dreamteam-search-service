@@ -9,6 +9,9 @@ public interface ISearchEngineTransport
 
 public sealed class SearchEngineConnectionException() : Exception("Search engine connection failed.");
 
+public sealed class SearchEngineResponseLimitException()
+    : InvalidOperationException("Search engine response exceeded the configured limit.");
+
 public sealed class SearchEngineTransport(HttpClient client, IOptions<SearchEngineOptions> options) : ISearchEngineTransport, IDisposable
 {
     public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -36,7 +39,7 @@ public sealed class SearchEngineTransport(HttpClient client, IOptions<SearchEngi
 
             if (response.Content.Headers.ContentLength > options.Value.MaxResponseBytes)
             {
-                throw new InvalidOperationException("Search engine response exceeded the configured limit.");
+                throw new SearchEngineResponseLimitException();
             }
 
             using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
@@ -47,7 +50,7 @@ public sealed class SearchEngineTransport(HttpClient client, IOptions<SearchEngi
             {
                 if (buffer.Length + read > options.Value.MaxResponseBytes)
                 {
-                    throw new InvalidOperationException("Search engine response exceeded the configured limit.");
+                    throw new SearchEngineResponseLimitException();
                 }
 
                 await buffer.WriteAsync(chunk.AsMemory(0, read), deadline.Token);
