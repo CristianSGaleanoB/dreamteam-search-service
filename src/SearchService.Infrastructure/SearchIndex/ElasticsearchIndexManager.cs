@@ -82,6 +82,42 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         return new SearchWriteTarget(index, version == SearchIndexDefinition.Version);
     }
 
+    internal async Task<SearchWriteTarget> ValidateReadTargetAsync(string alias, CancellationToken cancellationToken)
+    {
+        ValidateName(alias);
+        using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SearchIndexInspectionException(response.StatusCode);
+        }
+
+        JsonObject? indices;
+        try
+        {
+            indices = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?.AsObject();
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            throw new SearchIndexException("Unable to inspect search read alias.");
+        }
+        if (indices is null || indices.Count != 1)
+        {
+            throw new SearchIndexException("Search read alias has an incompatible target.");
+        }
+
+        var index = indices.First().Key;
+        ValidateName(index);
+        ValidateAliasDefinition(indices, index, alias, false, true);
+        using var current = await SendAsync(HttpMethod.Get, $"/{index}", null, cancellationToken);
+        if (!current.IsSuccessStatusCode)
+        {
+            throw new SearchIndexInspectionException(current.StatusCode);
+        }
+
+        var version = await ValidateExistingAsync(current, index, cancellationToken);
+        return new SearchWriteTarget(index, version == SearchIndexDefinition.Version);
+    }
+
     private async Task EnsureAsync(string index, string? readAlias, string? writeAlias, CancellationToken cancellationToken)
     {
         ValidateName(index);

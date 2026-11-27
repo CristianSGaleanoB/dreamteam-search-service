@@ -206,7 +206,7 @@ The project follows a lightweight Clean Architecture approach with explicit depe
 - **SearchService.Api:** ASP.NET Core HTTP entry point, contract serialization components, application startup, health checks, and dependency injection composition root. The candidate route validates US-024 JSON and maps application results to HTTP.
 - **SearchService.Application:** Canonical candidate request validation, candidate orchestration, provider-independent TEXT/TITLE query compilation, ADVANCED parsing and typed query models, and application abstractions.
 - **SearchService.Domain:** Domain responsibility boundary, independent of external frameworks.
-- **SearchService.Infrastructure:** Configurable Elasticsearch/OpenSearch connectivity, shared HTTP transport, engine readiness, US-033 index management, TEXT/TITLE and agreed-subset ADVANCED Query DSL translation, and an internal HTTP query adapter. The internal executor performs real-index candidate traversal. The opt-in Valkey indexing consumer is implemented; Paperless publication and full reconstruction remain pending.
+- **SearchService.Infrastructure:** Configurable Elasticsearch/OpenSearch connectivity, shared HTTP transport, engine readiness, US-033 index management, TEXT/TITLE and agreed-subset ADVANCED Query DSL translation, and an internal HTTP query adapter. The internal executor performs real-index candidate traversal. The opt-in Valkey indexing consumer and controlled, isolated fixture reconstruction are implemented; Paperless publication, authoritative reconstruction, concurrent-change reconciliation, and activation remain pending.
 
 ### Project Dependencies Summary
 
@@ -408,10 +408,10 @@ Keep new implementation aligned with the responsibility boundaries above. Add in
 
 ## Roadmap / not yet implemented
 
-- **US-034 — Core Search Indexing:** Canonical UPSERT/DELETE operations are implemented. End-to-end event consumption, reconciliation, rebuild and production consistency remain separate US-037/047 work.
+- **US-034 — Core Search Indexing:** Canonical revision-aware UPSERT/DELETE operations are implemented and reused by US-037.
 - **US-035 — Search Query Functionality:** The agreed candidate-query subset is implemented and verified as summarized above. Optional fuzzy-enabled Paperless configurations using `ADVANCED_FUZZY_SEARCH_THRESHOLD` are explicitly out of scope; the default non-fuzzy behavior is the target. Compatibility evidence is representative, not exhaustive.
 - **US-036 — Additional Search Capabilities:** Highlights, autocomplete, and MORE_LIKE functionality.
-- **US-037/US-047 — Asynchronous Projection and Indexing:** Reliable event publication, delivery, recovery, and rebuild workflows.
+- **US-037/US-047 — Asynchronous Projection and Indexing:** Search-side Valkey consumption/recovery and controlled fixture reconstruction are implemented; producer publication, authoritative Paperless reconstruction, concurrent-change reconciliation, and activation remain separate work.
 - **US-038 — Paperless Search Integration:** ACL integration, candidate enrichment, authoritative permission filtering, and legacy-compatible public search behavior.
 - **US-039/US-040 — Validation and Cutover:** End-to-end compatibility, operational verification, and controlled legacy search retirement.
 - **US-049 — Service-to-Service Security:** Approved service authentication and authorization integration.
@@ -449,9 +449,9 @@ dotnet run --project src/SearchService.Api -- --replay-indexing 1234567890-0
 
 Enforce authorization with broker ACLs for the selected keys and commands. The worker needs group creation/read, reclaim, ACK, hash read/write/cleanup and scripting; deny it XADD. The producer may append only to the Search stream. Give only authorized operators XRANGE/XADD on that stream, read access to the dead-letter hash and write access to the replay audit hash. Restrict scripts and their constituent commands using broker credentials. Control hashes use `<stream>:<group>:attempts|dead|lost|replays`. Preserve them without automatic expiration. Do not grant broad administrative credentials to the application.
 
-Replay reads the original retained envelope and appends its exact bytes as a new delivery with a fresh budget. Repeating the command for the same dead letter returns the recorded publication ID. A failed replay can itself be selected by its new dead-letter ID. A missing source, oversized envelope or incompatible fields prevent replay. Invalid content and conflicting revisions require investigation with Paperless. Only the authoritative producer can issue a corrected revision.
+Replay reads the original retained envelope and appends its exact bytes as a new delivery with a fresh budget. Repeating the command for the same dead letter returns the recorded publication ID when the replay audit write completed. Valkey scripts do not roll back earlier writes after a later command error; if `XADD` succeeded but recording the replay ID failed, a retry can append a duplicate. Inspect the stream and replay audit hash after an uncertain response. Stable event IDs and US-034 revision-aware indexing make duplicate delivery safe. A failed replay can itself be selected by its new dead-letter ID. A missing source, oversized envelope or incompatible fields prevent replay. Invalid content and conflicting revisions require investigation with Paperless. Only the authoritative producer can issue a corrected revision.
 
-US-047 must publish committed events with stable identities and revisions. Full reconstruction and backfill remain pending.
+US-047 must publish committed events with stable identities and revisions. The controlled fixture reconstruction workflow is documented in [docs/reconstruction/README.md](docs/reconstruction/README.md); it is not an authoritative Paperless backfill and does not provide production synchronization completeness.
 
 **Verification on disposable resources.** From this repository run the following with Valkey, Elasticsearch 8.19.0 and optionally OpenSearch 2.19.7 listening on the selected loopback ports. The engines need the repository's ICU plugin configuration. The live tests create uniquely named resources and clean up only their own stream, hashes, indices and alias guards. The retry/replay provider scenario injects transient indexing outcomes while exercising the real hosted worker, broker and engine. Worker replacement exercises durable state on a running broker. Backup restore and broker storage-loss behavior require separate operational verification.
 

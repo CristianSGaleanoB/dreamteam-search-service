@@ -34,18 +34,18 @@ A directory inside the Paperless repository is **not** necessarily part of the D
 ## Indexing flow (target)
 
 1. A Paperless document/root changes in a way that affects the searchable projection.
-2. Paperless creates a SearchDocument snapshot and an UPSERT/DELETE event using versioned contracts; the commit/publication reliability boundary must be designed.
-3. The planned Search ACL publishing path sends the event through the approved asynchronous transport.
-4. Search Service validates the envelope, applies revision/idempotency rules, and updates its derived search index.
-5. Rebuild/reconciliation uses authoritative Paperless data; Search remains derived state.
+2. Paperless creates a SearchDocument snapshot and an UPSERT/DELETE event using versioned contracts; the commit/publication reliability boundary remains to be implemented by the producer story.
+3. The future Paperless publishing path sends committed events through Valkey Streams.
+4. Search Service consumes the event, validates the envelope, applies the US-034 revision/idempotency operation, and updates its derived search index.
+5. Search can reconstruct an isolated generation from a bounded canonical fixture, but authoritative Paperless retrieval, concurrent-change reconciliation, and activation are not implemented.
 
-**Open design:** reliable publication on Valkey Streams, revision allocation, delete tombstones, retry/dead-letter ownership, and replay mechanics are not yet approved.
+**Open integration:** reliable Paperless publication, revision allocation, the authoritative snapshot boundary, and replay/reconciliation semantics must be agreed with US-047. Search-side Valkey delivery, bounded retry/dead-letter handling, and controlled fixture reconstruction are implemented; production completeness is not established.
 
 ## Current code versus target
 
 | Component | Observed state | Target responsibility |
 | --- | --- | --- |
-| Search Service (.NET) | Candidate models, validation, isolated orchestration and `GET /health` | Implement query and indexing capabilities in later stories |
+| Search Service (.NET) | Candidate query path, provider-backed indexing operations, opt-in Valkey consumer/recovery, and isolated fixture reconstruction | Integrate authoritative publication/feed and validate production synchronization before cutover |
 | Paperless Search | Local Tantivy backend and existing search APIs | Maintain behavior during Strangler Fig cutover |
 | `PaperlessAcl.Search` | US-045 query HTTP adapter, validation and typed outcomes at `98fcb95` | Integrate query delegation and event publication |
 | `PaperlessAcl.Service` | Registers OCR dependencies and maps OCR endpoints | Host Search ACL endpoints when implemented |

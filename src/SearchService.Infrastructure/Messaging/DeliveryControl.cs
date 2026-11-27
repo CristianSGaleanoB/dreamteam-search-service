@@ -36,8 +36,8 @@ public sealed partial class ValkeyIndexingStream
         await (await DatabaseAsync(ct)).HashSetAsync(ControlKey("dead"), record.DeliveryId,
             JsonSerializer.Serialize(record), When.NotExists).WaitAsync(ct);
 
-    // One publication per selected dead letter. Repeat the same command after an
-    // uncertain response to recover the new entry ID. A failed replay has its own ID.
+    // The audit entry makes completed retries idempotent. Redis scripts do not roll
+    // back XADD if the following HSET fails, so an uncertain partial replay may duplicate.
     public async Task<string> ReplayAsync(string id, CancellationToken ct)
     {
         const string ReplayScript = """

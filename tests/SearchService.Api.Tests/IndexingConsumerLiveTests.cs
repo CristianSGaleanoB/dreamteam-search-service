@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Runtime.ExceptionServices;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -54,6 +55,7 @@ public class IndexingConsumerLiveTests
         var port = Port(); var name = "us037-" + Guid.NewGuid().ToString("N");
         using var broker = await ConnectionMultiplexer.ConnectAsync($"127.0.0.1:{port}"); var db = broker.GetDatabase();
         var options = OptionsFor(port, name, "first");
+        Exception? executionError = null;
         try
         {
             var payload = ContractTestData.Example("index-upsert-valid").GetRawText();
@@ -75,7 +77,8 @@ public class IndexingConsumerLiveTests
             Assert.False(after.Recovered); await second.AcknowledgeAsync(after.Id, default);
             Assert.Empty(await second.ReadAsync(default));
         }
-        finally { await CleanupAsync(db, name); }
+        catch (Exception error) { executionError = error; }
+        await FinishAsync(executionError, () => CleanupAsync(db, name));
     }
 
     [ConsumerLiveFact]
@@ -84,6 +87,7 @@ public class IndexingConsumerLiveTests
         var port = Port(); var name = "us037-" + Guid.NewGuid().ToString("N");
         using var broker = await ConnectionMultiplexer.ConnectAsync($"127.0.0.1:{port}");
         var db = broker.GetDatabase(); var options = OptionsFor(port, name, "single");
+        Exception? executionError = null;
         try
         {
             await using var stream = new ValkeyIndexingStream(Options.Create(options));
@@ -98,7 +102,8 @@ public class IndexingConsumerLiveTests
             Assert.Equal(newId.ToString(), next.Id);
             Assert.False(next.Recovered);
         }
-        finally { await CleanupAsync(db, name); }
+        catch (Exception error) { executionError = error; }
+        await FinishAsync(executionError, () => CleanupAsync(db, name));
     }
 
     [ConsumerLiveFact]
@@ -107,6 +112,7 @@ public class IndexingConsumerLiveTests
         var port = Port(); var name = "us037-" + Guid.NewGuid().ToString("N");
         using var broker = await ConnectionMultiplexer.ConnectAsync($"127.0.0.1:{port}");
         var db = broker.GetDatabase(); var options = OptionsFor(port, name, "single");
+        Exception? executionError = null;
         try
         {
             await using var stream = new ValkeyIndexingStream(Options.Create(options));
@@ -131,7 +137,8 @@ public class IndexingConsumerLiveTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => stream.ReplayAsync(oversized.ToString(), default));
             Assert.Equal("123", Assert.Single(await db.StreamRangeAsync(name, oversized, oversized)).Values[0].Value.ToString());
         }
-        finally { await CleanupAsync(db, name); }
+        catch (Exception error) { executionError = error; }
+        await FinishAsync(executionError, () => CleanupAsync(db, name));
     }
 
     [ConsumerLiveFact]
@@ -142,6 +149,7 @@ public class IndexingConsumerLiveTests
         var options = OptionsFor(port, name, "first");
         using var broker = await ConnectionMultiplexer.ConnectAsync($"127.0.0.1:{port}");
         var db = broker.GetDatabase();
+        Exception? executionError = null;
         try
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -177,7 +185,8 @@ public class IndexingConsumerLiveTests
             Assert.Empty(await replacement.ReadAsync(ct));
             Assert.Contains("missing=1", await replacement.StatusAsync(ct));
         }
-        finally { await CleanupAsync(db, name); }
+        catch (Exception error) { executionError = error; }
+        await FinishAsync(executionError, () => CleanupAsync(db, name));
     }
 
     private sealed class FaultInjection(IIndexingOperation inner) : IIndexingOperation
@@ -208,6 +217,7 @@ public class IndexingConsumerLiveTests
         using var broker = await ConnectionMultiplexer.ConnectAsync($"127.0.0.1:{port}"); var db = broker.GetDatabase();
         using var client = new HttpClient { BaseAddress = endpoint };
         using var engine = new SearchEngineTransport(new HttpClient { BaseAddress = endpoint }, Options.Create(new SearchEngineOptions { Provider = openSearch ? "OpenSearch" : "Elasticsearch" }));
+        Exception? executionError = null;
         try
         {
             using var info = await client.GetAsync("/"); info.EnsureSuccessStatusCode();
@@ -287,6 +297,7 @@ public class IndexingConsumerLiveTests
             var faulty = (await db.StreamAddAsync(name, "envelope", Event("index-upsert-valid", 5))).ToString();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             await worker.StartAsync(timeout.Token);
+            Exception? workerError = null;
             try
             {
                 while (!await stream.IsTerminalAsync(faulty, timeout.Token))
@@ -307,23 +318,64 @@ public class IndexingConsumerLiveTests
                     await Task.Delay(100, timeout.Token);
                 }
             }
-            finally { await worker.StopAsync(default); }
-
-        }
-        finally
-        {
-            await CleanupAsync(db, name);
-            await client.DeleteAsync($"/{index}");
-            foreach (var alias in new[] { read, write })
+            catch (Exception error) { workerError = error; }
+            try { await worker.StopAsync(default); }
+            catch (Exception stopError)
             {
-                var guard = "paperless-search-role-guard-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(alias)));
-                await client.DeleteAsync($"/.paperless-search-role-{(alias == read ? "read" : "write")}/_alias/{guard}");
+                if (workerError is not null)
+                {
+                    throw new AggregateException("The worker scenario and worker shutdown both failed.", workerError, stopError);
+                }
+                throw;
             }
+            if (workerError is not null) { ExceptionDispatchInfo.Capture(workerError).Throw(); }
         }
+        catch (Exception error) { executionError = error; }
+
+        var cleanupErrors = new List<Exception>();
+        await TryCleanupAsync(async () => await CleanupAsync(db, name), cleanupErrors);
+        await TryCleanupAsync(async () =>
+        {
+            using var response = await client.DeleteAsync($"/{index}");
+            if (response.StatusCode != System.Net.HttpStatusCode.NotFound) { response.EnsureSuccessStatusCode(); }
+        }, cleanupErrors);
+        foreach (var alias in new[] { read, write })
+        {
+            var guard = "paperless-search-role-guard-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(alias)));
+            await TryCleanupAsync(async () =>
+            {
+                using var response = await client.DeleteAsync($"/.paperless-search-role-{(alias == read ? "read" : "write")}/_alias/{guard}");
+                if (response.StatusCode != System.Net.HttpStatusCode.NotFound) { response.EnsureSuccessStatusCode(); }
+            }, cleanupErrors);
+        }
+        await FinishAsync(executionError, () => cleanupErrors.Count == 0
+            ? Task.CompletedTask
+            : Task.FromException(new AggregateException("Search consumer resource cleanup failed.", cleanupErrors)));
     }
     private static Task<long> CleanupAsync(IDatabase db, string name) =>
         db.KeyDeleteAsync([name, $"{name}:indexers:attempts", $"{name}:indexers:dead",
             $"{name}:indexers:lost", $"{name}:indexers:replays"]);
+
+    private static async Task TryCleanupAsync(Func<Task> cleanup, List<Exception> errors)
+    {
+        try { await cleanup(); }
+        catch (Exception error) { errors.Add(error); }
+    }
+
+    private static async Task FinishAsync(Exception? executionError, Func<Task> cleanup)
+    {
+        try { await cleanup(); }
+        catch (Exception cleanupError)
+        {
+            if (executionError is not null)
+            {
+                throw new AggregateException("The live scenario and its cleanup both failed.", executionError, cleanupError);
+            }
+            throw;
+        }
+
+        if (executionError is not null) { ExceptionDispatchInfo.Capture(executionError).Throw(); }
+    }
 
     private static int Port() { var port = int.Parse(Environment.GetEnvironmentVariable("US037_TEST_VALKEY_PORT")!); Assert.InRange(port, 1024, 65535); return port; }
     private static IndexingConsumerOptions OptionsFor(int port, string stream, string consumer) => new() { Enabled = true, Host = "127.0.0.1", Port = port, Stream = stream, Group = "indexers", Consumer = consumer, Tls = false, AllowInsecureLocal = true, ReclaimMilliseconds = 1000 };

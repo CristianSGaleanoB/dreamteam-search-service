@@ -27,7 +27,7 @@ Full text, title-only search, advanced query syntax and metadata fields, relevan
 
 ## Current implementation boundary
 
-US017 provided the four-project .NET service skeleton, a `GET /health` liveness check, Docker build, basic xUnit test, and GitLab CI. OpenSearch connectivity, document indexing, search API, event delivery, and Paperless Search integration are **not** established by that foundation. OCR ACL's temporary EchoWorker does not constitute a Search implementation.
+The service has provider-backed Elasticsearch/OpenSearch indexing/query components, an opt-in Valkey Streams consumer with durable retry and terminal-failure state, and a controlled fixture-based reconstruction workflow that validates an isolated replacement generation without activating it. Paperless-side event publication, an authoritative reconstruction feed, concurrent-change reconciliation, alias cutover, and Paperless Search integration are **not** established. OCR ACL's temporary EchoWorker does not constitute a Search implementation. See [the reconstruction procedure and limitations](reconstruction/README.md).
 
 ## Documentation map
 

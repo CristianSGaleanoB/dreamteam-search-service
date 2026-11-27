@@ -1,13 +1,15 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using SearchService.Api;
 using SearchService.Infrastructure.Messaging;
+using SearchService.Infrastructure.Reconstruction;
 using SearchService.Infrastructure.SearchEngine;
 using SearchService.Infrastructure.SearchIndex;
 
 var initializeIndex = args.Length == 1 && args[0] == "--initialize-search-index";
 var prepareIndex = args.Length == 1 && args[0] == "--prepare-search-index";
 var administrative = args.Length > 0 && args[0] is "--indexing-status" or "--replay-indexing";
-var builder = WebApplication.CreateBuilder(initializeIndex || prepareIndex || administrative ? [] : args);
+var reconstruction = args.Length > 0 && args[0] is "--reconstruct" or "--reconstruction-status" or "--abandon-reconstruction";
+var builder = WebApplication.CreateBuilder(initializeIndex || prepareIndex || administrative || reconstruction ? [] : args);
 if (administrative)
 {
     try
@@ -44,13 +46,106 @@ if (administrative)
 
 builder.Services.AddControllers();
 builder.Services.AddSearchEngine(builder.Configuration);
-if (!initializeIndex && !prepareIndex)
+if (!initializeIndex && !prepareIndex && !reconstruction)
 {
     builder.Services.AddIndexingConsumer(builder.Configuration);
 }
 builder.Services.AddHealthChecks().AddCheck<SearchEngineHealthCheck>("search-engine", tags: ["ready"]);
 
 var app = builder.Build();
+
+if (reconstruction)
+{
+    try
+    {
+        var status = args[0] == "--reconstruction-status";
+        var abandon = args[0] == "--abandon-reconstruction";
+        var requiredArguments = args[0] switch
+        {
+            "--reconstruct" => 5,
+            "--reconstruction-status" => 2,
+            "--abandon-reconstruction" => 3,
+            _ => -1,
+        };
+        if (args.Length != requiredArguments || !Guid.TryParseExact(args[1], "N", out var id))
+        {
+            throw new ArgumentException("Invalid reconstruction command arguments.");
+        }
+
+        var broker = builder.Configuration.GetSection(IndexingConsumerOptions.Section).Get<IndexingConsumerOptions>()
+            ?? throw new InvalidOperationException();
+        broker.Enabled = true;
+        if (!new IndexingConsumerOptionsValidator(builder.Environment).Validate(null, broker).Succeeded)
+        {
+            throw new InvalidOperationException("Reconstruction broker configuration is invalid.");
+        }
+
+        await using var store = new ValkeyIndexingStream(Microsoft.Extensions.Options.Options.Create(broker));
+        var ct = CancellationToken.None;
+        var provider = SearchEngineOptionsValidator.ParseProvider(builder.Configuration["SearchEngine:Provider"]).ToString();
+        var endpoint = builder.Configuration["SearchEngine:Endpoint"] ?? "";
+        var environmentId = Reconstruction.CreateEnvironmentId(endpoint);
+        var read = builder.Configuration["SearchIndex:ReadAlias"] ?? "paperless-search-read";
+        var write = builder.Configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write";
+
+        if (status)
+        {
+            var json = await store.RebuildStatusAsync(id, ct);
+            if (json is null)
+            {
+                Console.WriteLine("Unknown reconstruction run.");
+            }
+            else
+            {
+                var run = System.Text.Json.JsonSerializer.Deserialize<RebuildRun>(json)
+                    ?? throw new InvalidDataException("Invalid reconstruction state.");
+                Reconstruction.ValidateRunIdentity(run, id, provider, environmentId, read, write);
+                Console.WriteLine($"ownerActive={await store.IsRebuildOwnerAsync(id, ct)}");
+                Console.WriteLine(json);
+            }
+        }
+        else
+        {
+            var coordinator = new Reconstruction(
+                app.Services.GetRequiredService<ISearchEngineTransport>(),
+                app.Services.GetRequiredService<ElasticsearchIndexManager>(),
+                new SearchIndexBootstrap(
+                    new SearchEngineHealthCheck(
+                        app.Services.GetRequiredService<ISearchEngineTransport>(),
+                        app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<SearchEngineOptions>>()),
+                    app.Services.GetRequiredService<ElasticsearchIndexManager>()),
+                store,
+                provider,
+                endpoint,
+                read,
+                write,
+                builder.Configuration["SearchIndex:Language"]);
+            if (abandon)
+            {
+                if (args[2] != "--confirm-process-stopped")
+                {
+                    throw new ArgumentException("Offline process-stop confirmation is required.");
+                }
+
+                await coordinator.AbandonAsync(id, true, ct);
+                Console.WriteLine($"Reconstruction recovery completed without deleting engine resources for run {id:N}.");
+            }
+            else
+            {
+                using var feed = new FileReconstructionFeed(args[3], args[4]);
+                await coordinator.RunAsync(id, args[2], feed, ct);
+                Console.WriteLine($"Validated replacement for run {id:N}.");
+            }
+        }
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"Reconstruction command failed ({error.GetType().Name}). Check run status and engine/broker configuration.");
+        Environment.ExitCode = 1;
+    }
+    await app.DisposeAsync();
+    return;
+}
 
 if (initializeIndex || prepareIndex)
 {
