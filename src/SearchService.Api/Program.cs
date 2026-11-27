@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using SearchService.Api;
 using SearchService.Infrastructure.SearchEngine;
+using SearchService.Infrastructure.Messaging;
 using SearchService.Infrastructure.SearchIndex;
 
 var initializeIndex = args.Length == 1 && args[0] == "--initialize-search-index";
@@ -9,6 +10,7 @@ var builder = WebApplication.CreateBuilder(initializeIndex || prepareIndex ? [] 
 
 builder.Services.AddControllers();
 builder.Services.AddSearchEngine(builder.Configuration);
+if (!initializeIndex && !prepareIndex) builder.Services.AddIndexingConsumer(builder.Configuration);
 builder.Services.AddHealthChecks().AddCheck<SearchEngineHealthCheck>("search-engine", tags: ["ready"]);
 
 var app = builder.Build();
