@@ -86,6 +86,13 @@ public class IndexingOperationLiveTests
             Assert.Equal(IndexingOutcome.Stale, await repository.ApplyAsync(Event("index-delete-valid", 23), CancellationToken.None));
             using (var refresh = await client.PostAsync($"/{index}/_refresh", null)) { refresh.EnsureSuccessStatusCode(); }
             Assert.Equal(1, await CountAsync(client, read));
+
+            // Non-ASCII text is stored escaped, far beyond the transport response limit.
+            Assert.Equal(IndexingOutcome.Applied, await repository.ApplyAsync(LargeEvent(25), CancellationToken.None));
+            Assert.Equal(IndexingOutcome.Applied, await repository.ApplyAsync(LargeEvent(26), CancellationToken.None));
+            Assert.Equal(IndexingOutcome.Applied, await repository.ApplyAsync(Event("index-delete-valid", 27), CancellationToken.None));
+            using (var refresh = await client.PostAsync($"/{index}/_refresh", null)) { refresh.EnsureSuccessStatusCode(); }
+            Assert.Equal(0, await CountAsync(client, read));
         }
         finally
         {
@@ -108,6 +115,13 @@ public class IndexingOperationLiveTests
         value["eventId"] = Guid.NewGuid().ToString();
         value["revision"] = revision;
         if (value["payload"] is JsonNode payload) { payload["revision"] = revision; }
+        return JsonSerializer.SerializeToElement(value);
+    }
+
+    private static JsonElement LargeEvent(int revision)
+    {
+        var value = JsonNode.Parse(Event("index-upsert-valid", revision).GetRawText())!;
+        value["payload"]!["effectiveContent"] = new string('д', 300_000);
         return JsonSerializer.SerializeToElement(value);
     }
 
