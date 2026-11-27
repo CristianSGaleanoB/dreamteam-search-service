@@ -5,6 +5,20 @@ namespace SearchService.Api.Tests.Contracts;
 
 public class SearchApiContractTests
 {
+    [Fact]
+    public void QueryContractRequiresBearerAuthentication()
+    {
+        var scheme = ContractTestData.Api["components"]!["securitySchemes"]!["searchServiceBearer"]!;
+        Assert.Equal("http", scheme["type"]!.GetValue<string>());
+        Assert.Equal("bearer", scheme["scheme"]!.GetValue<string>());
+        var requirements = ContractTestData.Api["security"]!.AsArray();
+        Assert.Single(requirements);
+        Assert.NotNull(requirements[0]!["searchServiceBearer"]);
+        foreach (var path in ContractTestData.Api["paths"]!.AsObject())
+            foreach (var operation in path.Value!.AsObject())
+                Assert.False(operation.Value!.AsObject().ContainsKey("security"));
+    }
+
     [Theory]
     [InlineData("text-request", "SearchCandidatesRequest")]
     [InlineData("title-request", "SearchCandidatesRequest")]
