@@ -71,7 +71,10 @@ An unauthenticated service receives 401 and a forbidden service receives 403. An
 
 Search can validate a Keycloak JWT when `SearchAuthentication__Enabled=true`. Configure
 `SearchAuthentication__Authority` with the exact HTTPS issuer, and set `Audience`, `Scope`,
-and `ClientId` under the same prefix to the approved Search values. The client must be
+and `ClientId` under the same prefix to the approved Search values.
+`SearchAuthentication__QueryTimeZone` sets the IANA time zone used to resolve relative
+dates in `ADVANCED` queries (for example `created:today`). It defaults to `UTC`; set it
+to the same value as `PAPERLESS_TIME_ZONE`. An unknown zone stops startup. The client must be
 restricted in Keycloak to the intended ACL machine identity. The endpoint rejects calls
 when no trusted identity is installed; disabling this configuration does not make it public.
 The ACL host integration, provisioning, and verification against Keycloak remain incomplete.

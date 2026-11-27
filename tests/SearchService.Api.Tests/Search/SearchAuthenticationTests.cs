@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
@@ -26,27 +27,10 @@ public sealed class SearchAuthenticationTests
         using var rsa = RSA.Create(2048);
         using var otherRsa = RSA.Create(2048);
         var key = new RsaSecurityKey(rsa) { KeyId = "test-key" };
-        using var host = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
-        {
-            builder.UseSetting("SearchEngine:Endpoint", "https://engine.invalid");
-            builder.UseSetting("SearchAuthentication:Enabled", "true");
-            builder.UseSetting("SearchAuthentication:Authority", "https://issuer.invalid/realms/test");
-            builder.UseSetting("SearchAuthentication:Audience", "search-service");
-            builder.UseSetting("SearchAuthentication:Scope", "search.query");
-            builder.UseSetting("SearchAuthentication:ClientId", "paperless-acl-search");
-            builder.ConfigureServices(services => services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
-            {
-                var configuration = new Microsoft.IdentityModel.Protocols.OpenIdConnect.OpenIdConnectConfiguration
-                {
-                    Issuer = "https://issuer.invalid/realms/test",
-                    SigningKeys = { key },
-                };
-                options.ConfigurationManager = new Microsoft.IdentityModel.Protocols.StaticConfigurationManager<Microsoft.IdentityModel.Protocols.OpenIdConnect.OpenIdConnectConfiguration>(configuration);
-            }));
-        });
+        using var host = AuthenticatedHost(key);
         using var client = host.CreateClient();
         var signingKey = invalidSignature ? new RsaSecurityKey(otherRsa) { KeyId = "test-key" } : key;
-        var issuer = invalidIssuer ? "https://other.invalid/realms/test" : "https://issuer.invalid/realms/test";
+        var issuer = invalidIssuer ? "https://other.invalid/realms/test" : Issuer;
         var token = new JwtSecurityToken(issuer, audience,
             [new Claim("azp", clientId), new Claim("scope", scope)],
             expires: DateTime.UtcNow.AddMinutes(expired ? -1 : 1), signingCredentials: new SigningCredentials(signingKey, SecurityAlgorithms.RsaSha256));
@@ -56,5 +40,30 @@ public sealed class SearchAuthenticationTests
         request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
         using var response = await client.SendAsync(request);
         Assert.Equal(expected, response.StatusCode);
+    }
+
+    internal const string Issuer = "https://issuer.invalid/realms/test";
+
+    internal static WebApplicationFactory<Program> AuthenticatedHost(SecurityKey key, Action<IWebHostBuilder>? customize = null)
+    {
+        return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("SearchEngine:Endpoint", "https://engine.invalid");
+            builder.UseSetting("SearchAuthentication:Enabled", "true");
+            builder.UseSetting("SearchAuthentication:Authority", Issuer);
+            builder.UseSetting("SearchAuthentication:Audience", "search-service");
+            builder.UseSetting("SearchAuthentication:Scope", "search.query");
+            builder.UseSetting("SearchAuthentication:ClientId", "paperless-acl-search");
+            builder.ConfigureServices(services => services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+            {
+                var configuration = new Microsoft.IdentityModel.Protocols.OpenIdConnect.OpenIdConnectConfiguration
+                {
+                    Issuer = Issuer,
+                    SigningKeys = { key },
+                };
+                options.ConfigurationManager = new Microsoft.IdentityModel.Protocols.StaticConfigurationManager<Microsoft.IdentityModel.Protocols.OpenIdConnect.OpenIdConnectConfiguration>(configuration);
+            }));
+            customize?.Invoke(builder);
+        });
     }
 }
