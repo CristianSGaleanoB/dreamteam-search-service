@@ -6,14 +6,15 @@ info:
     establish that the complete ACL-to-Search integration or its authentication is deployed. Auxiliary suggestion and
     highlight operations, pagination policy, authorized counts and relevance tolerances remain open. Only Paperless
     decides document visibility. All examples contain fictional data. Every operation requires an authenticated
-    internal service caller; the authentication mechanism is not yet selected. Root and seed IDs are positive numeric
+    internal service caller using a Keycloak-issued bearer token. Root and seed IDs are positive numeric
     Paperless primary keys. Future ownerId, viewerUserIds and viewerGroupIds are also numeric Paperless IDs and are not
     inputs to this query API. Clients must preserve 64-bit integer precision. Operational integration requires
-    authenticated, authorized service-to-service access. The concrete IAM mechanism is pending; no OpenAPI
-    securitySchemes or security requirements are formally defined here, so generated clients and validators cannot
-    enforce authentication. The implemented candidate endpoint fails closed without a trusted caller feature; this
-    draft does not claim authentication middleware is implemented. No end-user identity is required by these
+    authenticated, authorized service-to-service access. Search validates the configured issuer, audience,
+    signature, expiry, approved client and search.query scope. The implemented candidate endpoint fails closed
+    without a trusted caller. No end-user identity is required by these
     operations; Paperless retains end-user authorization.
+security:
+  - searchServiceBearer: []
 servers:
   - url: /
     description: Relative origin placeholder; deployments must configure the actual internal service origin.
@@ -472,6 +473,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 components:
+  securitySchemes:
+    searchServiceBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Keycloak access token for the approved Search ACL service identity and search.query scope.
   parameters:
     CorrelationId:
       name: X-Correlation-Id
