@@ -1,16 +1,53 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using SearchService.Api;
-using SearchService.Infrastructure.SearchEngine;
 using SearchService.Infrastructure.Messaging;
+using SearchService.Infrastructure.SearchEngine;
 using SearchService.Infrastructure.SearchIndex;
 
 var initializeIndex = args.Length == 1 && args[0] == "--initialize-search-index";
 var prepareIndex = args.Length == 1 && args[0] == "--prepare-search-index";
-var builder = WebApplication.CreateBuilder(initializeIndex || prepareIndex ? [] : args);
+var administrative = args.Length > 0 && args[0] is "--indexing-status" or "--replay-indexing";
+var builder = WebApplication.CreateBuilder(initializeIndex || prepareIndex || administrative ? [] : args);
+if (administrative)
+{
+    try
+    {
+        var options = builder.Configuration.GetSection(IndexingConsumerOptions.Section).Get<IndexingConsumerOptions>()
+            ?? throw new InvalidOperationException();
+        options.Enabled = true;
+        if (!new IndexingConsumerOptionsValidator(builder.Environment).Validate(null, options).Succeeded ||
+            !options.Tls || (args[0] == "--indexing-status" ? args.Length != 1 : args.Length != 2))
+        {
+            throw new InvalidOperationException();
+        }
+        await using var stream = new ValkeyIndexingStream(Microsoft.Extensions.Options.Options.Create(options));
+        if (args.Length == 1)
+        {
+            Console.WriteLine(await stream.StatusAsync(CancellationToken.None));
+        }
+        else
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(args[1], @"\A[0-9]{1,20}-[0-9]{1,20}\z"))
+            {
+                throw new ArgumentException();
+            }
+            Console.WriteLine($"Replay of {args[1]} published as {await stream.ReplayAsync(args[1], CancellationToken.None)}");
+        }
+    }
+    catch (Exception)
+    {
+        Console.Error.WriteLine("Indexing command unconfirmed. Check configuration, broker authorization and source retention.");
+        Environment.ExitCode = 1;
+    }
+    return;
+}
 
 builder.Services.AddControllers();
 builder.Services.AddSearchEngine(builder.Configuration);
-if (!initializeIndex && !prepareIndex) builder.Services.AddIndexingConsumer(builder.Configuration);
+if (!initializeIndex && !prepareIndex)
+{
+    builder.Services.AddIndexingConsumer(builder.Configuration);
+}
 builder.Services.AddHealthChecks().AddCheck<SearchEngineHealthCheck>("search-engine", tags: ["ready"]);
 
 var app = builder.Build();

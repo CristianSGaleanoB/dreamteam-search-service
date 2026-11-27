@@ -206,7 +206,7 @@ The project follows a lightweight Clean Architecture approach with explicit depe
 - **SearchService.Api:** ASP.NET Core HTTP entry point, contract serialization components, application startup, health checks, and dependency injection composition root. The candidate route validates US-024 JSON and maps application results to HTTP.
 - **SearchService.Application:** Canonical candidate request validation, candidate orchestration, provider-independent TEXT/TITLE query compilation, ADVANCED parsing and typed query models, and application abstractions.
 - **SearchService.Domain:** Domain responsibility boundary, independent of external frameworks.
-- **SearchService.Infrastructure:** Configurable Elasticsearch/OpenSearch connectivity, shared HTTP transport, engine readiness, US-033 index management, TEXT/TITLE and agreed-subset ADVANCED Query DSL translation, and an internal HTTP query adapter. The internal executor performs real-index candidate traversal. Messaging integration remains pending.
+- **SearchService.Infrastructure:** Configurable Elasticsearch/OpenSearch connectivity, shared HTTP transport, engine readiness, US-033 index management, TEXT/TITLE and agreed-subset ADVANCED Query DSL translation, and an internal HTTP query adapter. The internal executor performs real-index candidate traversal. The opt-in Valkey indexing consumer is implemented; Paperless publication and full reconstruction remain pending.
 
 ### Project Dependencies Summary
 
@@ -230,7 +230,7 @@ The canonical Search interface drafts and examples are maintained under [docs/in
 
 US-032 establishes the engine connectivity foundation. US-033 supplies mappings, analyzers, and index lifecycle management. US-035 supplies candidate models, validation, query compilation and parsing, partial translation, and an internal HTTP adapter. The internal candidate executor integrates these components.
 
-Valkey Streams is the selected asynchronous indexing transport, but the end-to-end indexing and recovery workflow is not yet operational.
+The Search worker consumes synthetic canonical events from Valkey Streams. End-to-end synchronization with committed Paperless updates requires the US-047 producer.
 
 ## Repository structure
 
@@ -428,14 +428,42 @@ Operational cutover still requires authenticated ACL integration, document synch
 
 ### Asynchronous indexing consumer
 
-Search can consume canonical `search.document-upsert.v1` and `search.document-delete.v1` events from Valkey Streams and apply the existing revision-aware indexing operation. It is disabled by default; enabling it does not configure a Paperless producer. US-047 must publish committed projections and preserve the complete event on redelivery. The event field convention for Search is one stream field named `envelope` containing the complete canonical JSON object. The stream entry ID is a transport identifier, not the event ID or revision. Additional or missing fields, oversized bodies and malformed JSON remain pending.
+Search can consume canonical `search.document-upsert.v1` and `search.document-delete.v1` events from Valkey Streams and apply the existing revision-aware indexing operation. It is disabled by default; enabling it does not configure a Paperless producer. US-047 must publish committed projections and preserve the complete event on redelivery. The event field convention for Search is one stream field named `envelope` containing the complete canonical JSON object. The stream entry ID is a transport identifier, not the event ID or revision. Additional or missing fields, oversized bodies and malformed JSON enter quarantine.
 
 Configure the `IndexingConsumer` section, or equivalent environment variables, with `Enabled=true`, `Host`, `Port`, `Stream`, `Group`, `Consumer`, `PollMilliseconds`, `ReclaimMilliseconds`, `BatchSize`, `TimeoutMilliseconds` and `MaxPayloadBytes`. Defaults are `search.indexing.v1`, `search-indexer`, 1000 ms, 60000 ms, 10, 5000 ms and 1048576 bytes respectively; consumer identity and host must be supplied. The group is created at `0-0` when absent, so previously published entries are processed; an existing group is never reset. No stream trimming is performed.
 
 For operational connections set `Tls=true`, `TlsHost` to the certificate hostname, and provide `Username` and `Password` via a secret configuration provider or environment. TLS uses the platform trust store and certificate validation. Insecure connections are allowed only in the Development environment, with `AllowInsecureLocal=true`, a loopback host and no credentials; this setting is intended solely for disposable local tests. Configure broker ACLs, durable persistence, backups and retention separately. Retention must preserve pending entries and the eventual replay/rebuild window; stream ACK does not delete an entry.
 
-Run only one active consumer instance for a given Search stream/group. Processing is sequential. `Applied`, `Duplicate` and `Stale` are acknowledged; all other outcomes remain pending and are reported without logging document contents. Abandoned pending entries are reclaimed after `ReclaimMilliseconds`, including when indexing succeeded but ACK was interrupted. Set the threshold above the maximum expected processing time; there is no distributed fencing. A delivery may be processed more than once, so producer redelivery must retain the same event. ACK confirms an index write outcome, not immediate search visibility.
+Run one active worker per stream and group on standalone Valkey with XAUTOCLAIM deleted-ID reporting (Valkey 7.2+). Use distinct names per environment. The worker alternates fresh reads and pending recovery. Keep the source stream and its control hashes on the same durable broker. Disable eviction, TTLs, trimming (including XADD MAXLEN/MINID) and deletion of referenced entries, provision disk and memory for retention, restrict destructive commands, back up both data and consumer groups together, and select an AOF/fsync and replication policy appropriate to the accepted loss window. Dead letters reference the original entry, including malformed and oversized entries. Keep those entries for the entire recovery period. Broker data loss requires authoritative reconciliation.
 
-This consumer has no durable retry budget, dead-letter storage or administrative replay yet. Failed and invalid entries remain pending and may be retried after the idle threshold, potentially indefinitely. Monitor pending entries and investigate failures; do not claim the index is synchronized while failures remain unresolved. Full reconstruction, reconciliation and safe activation are separate work. This does not constitute production readiness or completion of US-037.
+**Attempts and outcomes.** Before each engine call the worker saves an attempt and its next eligible UTC time in the group’s attempts hash. A crash or uncertain broker reply during reservation can consume one attempt even if the engine call never started. Polls, reclaim and waiting consume none. The initial call counts toward `MaximumAttempts` (default 5). Retryable failures use `InitialDelayMilliseconds` (5000) doubled per attempt, capped by `MaximumDelayMilliseconds` (60000). Actual redelivery requires both the deadline and the reclaim idle interval, plus scan/poll time. Choose a reclaim interval above normal processing duration and maintain synchronized clocks. An incompatible destination refunds the established attempt, delays that delivery and pauses this worker for the maximum delay. After restart the per-delivery deadline remains in Valkey.
 
-Run component tests with `dotnet test SearchService.slnx -m:1 --filter FullyQualifiedName~IndexingConsumerTests`. Real infrastructure tests require an explicitly disposable loopback Valkey/Redis server and unique test resources. Set `US037_TEST_DISPOSABLE=true` and `US037_TEST_VALKEY_PORT=<port>`, then run `dotnet test SearchService.slnx -m:1 --filter FullyQualifiedName~IndexingConsumerLiveTests`. To include the engine test, also set `US037_TEST_ELASTICSEARCH=http://127.0.0.1:<port>/` to a disposable Elasticsearch 8.19.0 instance. These tests create and delete uniquely named test streams, indices and alias guards; never point them at shared or production infrastructure. Infrastructure tests are skipped when their explicit environment settings are absent. Existing provider tests remain independently runnable as described above.
+Applied, duplicate and stale outcomes complete through explicit ACK and attempt cleanup. Invalid events, conflicts, terminal errors and exhausted attempts first create an immutable failure record keyed by delivery ID. Redelivery after terminal persistence retries only ACK. If the engine applied a write before a crash, US-034 accepts its duplicate. If the final reservation has an uncertain outcome the worker records that uncertainty for operator recovery. ACK does not imply immediate query visibility.
+
+**Operations.** Use TLS, verified hostname, broker credentials and the same stream/group options for the following CLI commands. They run without starting HTTP or a worker. The status command reports pending count, oldest pending ID, attempt records, terminal, replay and missing-source totals independently of engine readiness. An ID timestamps stream insertion, not the time of first indexing. Use structured worker logs and the per-delivery attempts hash for retry reason and deadline. Terminal counts include historical records even after replay. Missing-source records require investigation and authoritative repair.
+
+```sh
+dotnet run --project src/SearchService.Api -- --indexing-status
+dotnet run --project src/SearchService.Api -- --replay-indexing 1234567890-0
+```
+
+Enforce authorization with broker ACLs for the selected keys and commands. The worker needs group creation/read, reclaim, ACK, hash read/write/cleanup and scripting; deny it XADD. The producer may append only to the Search stream. Give only authorized operators XRANGE/XADD on that stream, read access to the dead-letter hash and write access to the replay audit hash. Restrict scripts and their constituent commands using broker credentials. Control hashes use `<stream>:<group>:attempts|dead|lost|replays`. Preserve them without automatic expiration. Do not grant broad administrative credentials to the application.
+
+Replay reads the original retained envelope and appends its exact bytes as a new delivery with a fresh budget. Repeating the command for the same dead letter returns the recorded publication ID. A failed replay can itself be selected by its new dead-letter ID. A missing source, oversized envelope or incompatible fields prevent replay. Invalid content and conflicting revisions require investigation with Paperless. Only the authoritative producer can issue a corrected revision.
+
+US-047 must publish committed events with stable identities and revisions. Full reconstruction and backfill remain pending.
+
+**Verification on disposable resources.** From this repository run the following with Valkey, Elasticsearch 8.19.0 and optionally OpenSearch 2.19.7 listening on the selected loopback ports. The engines need the repository's ICU plugin configuration. The live tests create uniquely named resources and clean up only their own stream, hashes, indices and alias guards. The retry/replay provider scenario injects transient indexing outcomes while exercising the real hosted worker, broker and engine. Worker replacement exercises durable state on a running broker. Backup restore and broker storage-loss behavior require separate operational verification.
+
+```sh
+dotnet restore SearchService.slnx
+dotnet build SearchService.slnx --no-restore
+dotnet test SearchService.slnx --no-build --filter FullyQualifiedName~IndexingConsumerTests
+export US037_TEST_DISPOSABLE=true US037_TEST_VALKEY_PORT=16379
+export US037_TEST_ELASTICSEARCH=http://127.0.0.1:19200/
+# Optional second provider
+export US037_TEST_OPENSEARCH=http://127.0.0.1:19201/
+dotnet test SearchService.slnx --no-build --filter FullyQualifiedName~IndexingConsumerLiveTests
+dotnet test SearchService.slnx --no-build
+dotnet format SearchService.slnx --verify-no-changes --no-restore
+```

@@ -11,42 +11,133 @@ public sealed class IndexingConsumer(IIndexingStream stream, IServiceScopeFactor
 {
     public async Task ProcessAsync(IndexingDelivery delivery, CancellationToken cancellation)
     {
-        if (delivery.Recovered) logger.LogInformation("Recovered indexing delivery {DeliveryId}", delivery.Id);
-        if (delivery.Payload is null) { logger.LogWarning("Indexing delivery {DeliveryId} has invalid payload fields or size", delivery.Id); return; }
-        try
+        cancellation.ThrowIfCancellationRequested();
+        var id = delivery.Id;
+        if (await stream.IsTerminalAsync(id, cancellation))
         {
-            using var document = JsonDocument.Parse(delivery.Payload);
+            await ConfirmAsync(id, cancellation);
+            return;
+        }
+        var previous = await stream.ReadAttemptAsync(id, cancellation);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (previous?.NextEligible > now)
+        {
+            return;
+        }
+        var attempts = previous?.Attempts ?? 0;
+        Guid? eventId = null;
+        long? revision = null;
+        async Task Terminal(string reason)
+        {
+            await stream.RecordTerminalAsync(new(settings.Value.Stream, id, reason, attempts,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), eventId, revision), cancellation);
+            logger.LogWarning("Indexing delivery {DeliveryId} quarantined: {Reason} after {Attempts} attempts", id, reason, attempts);
+            await ConfirmAsync(id, cancellation);
+        }
+
+        JsonDocument document;
+        try { document = JsonDocument.Parse(delivery.Payload ?? ""); }
+        catch (JsonException)
+        {
+            await Terminal("MalformedEnvelope");
+            return;
+        }
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                if (root.TryGetProperty("eventId", out var e) && e.ValueKind == JsonValueKind.String && e.TryGetGuid(out var guid))
+                {
+                    eventId = guid;
+                }
+                if (root.TryGetProperty("revision", out var r) && r.ValueKind == JsonValueKind.Number && r.TryGetInt64(out var number))
+                {
+                    revision = number;
+                }
+            }
+            if (attempts >= settings.Value.MaximumAttempts)
+            {
+                await Terminal("AttemptLimitAfterInterruption");
+                return;
+            }
             using var scope = scopes.CreateScope();
             var operation = scope.ServiceProvider.GetRequiredService<IIndexingOperation>();
-            var outcome = await operation.ApplyAsync(document.RootElement, cancellation);
+            attempts++;
+            var delay = settings.Value.DelayForAttempt(attempts);
+            await stream.SaveAttemptAsync(id, new(attempts, now + delay, "InFlight"), cancellation);
+            var outcome = await operation.ApplyAsync(root, cancellation);
             cancellation.ThrowIfCancellationRequested();
-            if (outcome is IndexingOutcome.Applied or IndexingOutcome.Duplicate or IndexingOutcome.Stale)
+            switch (outcome)
             {
-                try { await stream.AcknowledgeAsync(delivery.Id, cancellation); }
-                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
-                catch (Exception) { logger.LogWarning("Indexing acknowledgement unconfirmed for {DeliveryId}", delivery.Id); return; }
-                logger.LogInformation("Indexing delivery {DeliveryId} completed with {Outcome}", delivery.Id, outcome);
+                case IndexingOutcome.Applied:
+                case IndexingOutcome.Duplicate:
+                case IndexingOutcome.Stale:
+                    await ConfirmAsync(id, cancellation);
+                    logger.LogInformation("Indexing delivery {DeliveryId} acknowledged with {Outcome}", id, outcome);
+                    return;
+                case IndexingOutcome.IncompatibleDestination:
+                    attempts--;
+                    delay = settings.Value.MaximumDelayMilliseconds;
+                    _blockedUntil = DateTimeOffset.UtcNow.AddMilliseconds(delay);
+                    break;
+                case IndexingOutcome.RetryableFailure when attempts < settings.Value.MaximumAttempts:
+                    break;
+                default:
+                    await Terminal(outcome == IndexingOutcome.RetryableFailure ? "RetryExhausted" : outcome.ToString());
+                    return;
             }
-            else logger.LogWarning("Indexing delivery {DeliveryId} remains pending with {Outcome}", delivery.Id, outcome);
+            var deadline = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + delay;
+            await stream.SaveAttemptAsync(id, new(attempts, deadline, outcome.ToString()), cancellation);
+            logger.LogWarning("Delivery {DeliveryId} pending with {Outcome}, attempts {Attempts}, eligible at {Deadline}",
+                id, outcome, attempts, deadline);
         }
-        catch (JsonException) { logger.LogWarning("Indexing delivery {DeliveryId} has malformed JSON", delivery.Id); }
     }
+
+    private async Task ConfirmAsync(string id, CancellationToken cancellation)
+    {
+        try { await stream.AcknowledgeAsync(id, cancellation); }
+        catch (Exception) when (!cancellation.IsCancellationRequested)
+        {
+            logger.LogWarning("Indexing acknowledgement unconfirmed for delivery {DeliveryId}", id);
+            throw;
+        }
+    }
+
+    private DateTimeOffset _blockedUntil;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation("Indexing consumer starting");
+        bool initialized = false;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
-                    await stream.EnsureGroupAsync(stoppingToken);
+                    if (!initialized)
+                    {
+                        await stream.EnsureGroupAsync(stoppingToken);
+                        initialized = true;
+                    }
+                    var pause = _blockedUntil - DateTimeOffset.UtcNow;
+                    if (pause > TimeSpan.Zero)
+                    {
+                        await Task.Delay(pause, stoppingToken);
+                    }
                     var deliveries = await stream.ReadAsync(stoppingToken);
-                    foreach (var delivery in deliveries) await ProcessAsync(delivery, stoppingToken);
+                    foreach (var delivery in deliveries)
+                    {
+                        await ProcessAsync(delivery, stoppingToken);
+                        if (_blockedUntil > DateTimeOffset.UtcNow)
+                        {
+                            break;
+                        }
+                    }
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-                catch (Exception) { logger.LogWarning("Indexing consumer transport or processing failure; deliveries remain pending"); }
+                catch (Exception) { initialized = false; logger.LogWarning("Indexing consumer transport or processing failure; deliveries remain pending"); }
                 await Task.Delay(settings.Value.PollMilliseconds, stoppingToken);
             }
         }
