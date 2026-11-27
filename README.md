@@ -2,13 +2,13 @@
 
 Search Service is the foundation for the document search microservice in the **Dream Team Software Development 6 Capstone**. The project incrementally extracts search capabilities from [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) into an independently deployable **ASP.NET Core (.NET 10)** service. Elasticsearch is the default search engine; OpenSearch can be selected through configuration.
 
-> **Current status:** US-032 provides configurable Elasticsearch/OpenSearch connectivity, a shared HTTP transport, startup configuration validation, and engine readiness checks. US-033 provides index preparation, mapping and analyzer validation, template-alias preflight checks, and controlled alias initialization. US-034 applies canonical UPSERT/DELETE indexing operations directly. US-035 implements the candidate HTTP operation, TEXT, TITLE and the agreed ADVANCED subset, seven canonical sorts on compatible generations, and PIT/cursor traversal. Disposable integration tests have passed against Elasticsearch 8.19.0 and OpenSearch 2.19.7. The endpoint fails closed unless trusted service identity is installed; US-049 supplies the authentication middleware. Event consumption, end-to-end document synchronization, production cutover and Paperless ACL integration remain separate work; final document authorization belongs to Paperless.
+> **Current status:** US-032 provides configurable Elasticsearch/OpenSearch connectivity, a shared HTTP transport, startup configuration validation, and engine readiness checks. US-033 provides index preparation, mapping and analyzer validation, template-alias preflight checks, and controlled alias initialization. US-034 applies canonical UPSERT/DELETE indexing operations directly. US-035 implements the candidate HTTP operation, TEXT, TITLE and the agreed ADVANCED subset, seven canonical sorts on compatible generations, and PIT/cursor traversal. US-037 implements the opt-in Valkey consumer, durable retry/recovery, isolated fixture reconstruction, and Development-loopback-only fixture alias activation with explicit recovery. Disposable integration tests have passed against Elasticsearch 8.19.0 and OpenSearch 2.19.7. The endpoint fails closed unless trusted service identity is installed; US-049 supplies the authentication middleware. Paperless publication, authoritative reconstruction, concurrent-change reconciliation, production cutover and Paperless ACL integration remain separate work; final document authorization belongs to Paperless.
 
 The [US-024 Sort schema](docs/interfaces/search/search-api.v1.yaml) and US-035 require all seven sort fields in both directions. The executor supports `RELEVANCE` (default best first), `CREATED`, `NUM_NOTES`, `ARCHIVE_SERIAL_NUMBER`, `PAGE_COUNT`, `ADDED` and `MODIFIED`. Added and modified timestamps accept RFC 3339 offsets and up to six fractional digits; their UTC instants must be within years 0001–9999. Indexing rejects values outside this domain or with greater precision instead of rounding or truncating. The compatible v3 mapping stores exact signed UTC epoch microseconds in `added_epoch_micros` and `modified_epoch_micros`; v2 millisecond `date` values remain unchanged. Timestamp sorts fail closed with `CapabilityUnavailable` if the read mapping is not v3-compatible. Every order ends with the ascending numeric root ID for equal canonical values. Scores are provider-specific and are omitted from the response.
 
 **Nullable sorts.** The [SearchDocument schema](docs/interfaces/search/search-document.v1.schema.json) requires both numeric properties and permits explicit null. Their v2 doc values (`asn`, `page_count`) are absent for null. Paperless omits the same values in `TantivyBackend._build_tantivy_doc` and uses native unsigned field sorting in `search_ids`. US-024 does not specify null placement. With the Paperless schema and Tantivy 0.26.0, the observed keys were `0, 7, 7, missing, missing` ascending and `7, 7, 0, missing, missing` descending for **both** fields. Reproduce from this directory with `PYTHONPATH=../paperless-ngx/src ../paperless-ngx/.venv/bin/python -B tools/check-nullable-sort-legacy.py`. US-035 preserves that legacy placement and applies its numeric root tie-breaker within each group. For ascending page counts, the sort reads the same doc value twice: a real maximum has keys `(Int64.MaxValue, Int64.MaxValue)`, and an absent value has `(Int64.MaxValue, -1)`. The second key sorts descending. Both keys survive continuation exactly.
 
-**Timestamp generation compatibility and migration boundary.** The approved timestamp policy is reflected in the [SearchDocument schema](docs/interfaces/search/search-document.v1.schema.json) and implemented in the v3 mapping, which is the initializer's default generation. A v3-compatible read generation provides exact signed epoch-microsecond keys; v2 date fields preserve only milliseconds and cannot recover discarded fractions. Compatible v2 generations remain usable for indexing and queries that do not require exact timestamp keys; timestamp sorts and ADVANCED `added`/`modified` filters fail closed unless the read mapping is v3-compatible. Writes to v2 omit the v3-only derived keys. The initializer creates or validates the explicitly configured generation and can publish aliases when they do not yet exist; it does not migrate or replace existing targets. Production population, event reconciliation, alias cutover, rollback and PIT drain remain separate US-037/047 responsibilities. Do not point production aliases at an empty generation or assume initializing v3 backfills existing documents.
+**Timestamp generation compatibility and migration boundary.** The approved timestamp policy is reflected in the [SearchDocument schema](docs/interfaces/search/search-document.v1.schema.json) and implemented in the v3 mapping, which is the initializer's default generation. A v3-compatible read generation provides exact signed epoch-microsecond keys; v2 date fields preserve only milliseconds and cannot recover discarded fractions. Compatible v2 generations remain usable for indexing and queries that do not require exact timestamp keys; timestamp sorts and ADVANCED `added`/`modified` filters fail closed unless the read mapping is v3-compatible. Writes to v2 omit the v3-only derived keys. The initializer creates or validates the explicitly configured generation and can publish aliases when they do not yet exist; it does not migrate or replace existing targets. Production population, event reconciliation, production alias cutover, rollback and PIT drain remain separate US-037/047 responsibilities. Fixture activation is limited to disposable Development loopback environments and must not be used as evidence of production synchronization. Do not point production aliases at an empty generation or assume initializing v3 backfills existing documents.
 
 Each initial search verifies the single filtered read alias and opens a point in time (PIT) on it. Every PIT search explicitly excludes `search_deleted:true`, including continuations. A document deleted after the PIT opens can still appear as its original live revision. Paperless must check current permissions before display. The executor requests one extra hit to determine `hasMore`. The cursor resumes after the last **returned** hit using the complete engine sort tuple, including Elasticsearch’s implicit shard document value. The absolute one-based rank continues across pages. All pages carry the first page’s pre-authorization count and its original exact or lower-bound relation. Continuations skip recounting.
 
@@ -244,7 +244,7 @@ The project follows a lightweight Clean Architecture approach with explicit depe
 - **SearchService.Api:** ASP.NET Core HTTP entry point, contract serialization components, application startup, health checks, and dependency injection composition root. The candidate route validates US-024 JSON and maps application results to HTTP.
 - **SearchService.Application:** Canonical candidate request validation, candidate orchestration, provider-independent TEXT/TITLE query compilation, ADVANCED parsing and typed query models, and application abstractions.
 - **SearchService.Domain:** Domain responsibility boundary, independent of external frameworks.
-- **SearchService.Infrastructure:** Configurable Elasticsearch/OpenSearch connectivity, shared HTTP transport, engine readiness, US-033 index management, TEXT/TITLE and agreed-subset ADVANCED Query DSL translation, and an internal HTTP query adapter. The internal executor performs real-index candidate traversal. Messaging integration remains pending.
+- **SearchService.Infrastructure:** Configurable Elasticsearch/OpenSearch connectivity, shared HTTP transport, engine readiness, US-033 index management, TEXT/TITLE and agreed-subset ADVANCED Query DSL translation, and an internal HTTP query adapter. The internal executor performs real-index candidate traversal. The opt-in Valkey indexing consumer, controlled fixture reconstruction, and Development-loopback-only fixture activation/recovery are implemented; Paperless publication, authoritative reconstruction, concurrent-change reconciliation, and production activation remain pending.
 
 ### Project Dependencies Summary
 
@@ -268,7 +268,7 @@ The canonical Search interface drafts and examples are maintained under [docs/in
 
 US-032 establishes the engine connectivity foundation. US-033 supplies mappings, analyzers, and index lifecycle management. US-035 supplies candidate models, validation, query compilation and parsing, partial translation, and an internal HTTP adapter. The internal candidate executor integrates these components.
 
-Valkey Streams is the selected asynchronous indexing transport, but the end-to-end indexing and recovery workflow is not yet operational.
+The Search worker consumes synthetic canonical events from Valkey Streams. End-to-end synchronization with committed Paperless updates requires the US-047 producer.
 
 ## Repository structure
 
@@ -346,6 +346,32 @@ curl -i http://localhost:8080/health
 ```
 
 Expected result: HTTP **200 OK**, with the plain-text body `Healthy`. A request to `/` may return **404 Not Found** because no root endpoint is defined.
+
+## Unified disposable development dependencies
+
+Use the small helper to start local infrastructure without starting the Search API worker:
+
+```bash
+tools/start-search-dev.sh elasticsearch
+tools/start-search-dev.sh opensearch
+tools/start-search-dev.sh both
+```
+
+Elasticsearch listens at `127.0.0.1:19200`, OpenSearch at `127.0.0.1:19201`, and Valkey at `127.0.0.1:16379`. The helper verifies provider identity, expected engine versions and Valkey protocol readiness before reporting success. Existing services are reused without resetting data or recreating containers. The existing standalone container `search-us037-valkey` and its volume are preserved. Data is not automatically migrated into the project-prefixed Compose volume. Existing containers may retain their previous restart and healthcheck configuration.
+
+Valkey uses a persistent named volume, AOF, `appendfsync everysec`, and `noeviction`. Every-second AOF fsync limits but does not eliminate broker-loss risk. Elasticsearch and OpenSearch use the existing ICU Dockerfiles. Engines and persistent Valkey use `unless-stopped`; the index initializer remains one-shot and has no restart policy. The containerized API keeps `IndexingConsumer__Enabled=false`; consumer development and live tests run from the host against the loopback broker, where insecure unauthenticated broker access is explicitly permitted only in Development.
+
+For both-provider final verification:
+
+```bash
+tools/verify-us037.sh
+```
+
+The verification script restores and builds Release, runs focused and required live US-037 scenarios, provider regressions for US-032 through US-035, the default full regression suite, formatting and Git whitespace checks. Provider-specific environment variables are isolated between test groups. Test results are validated using individual TRX outcomes and reported as passed, failed, skipped and other outcomes.
+
+Required live scenarios must execute without skips. The default regression suite intentionally permits optional integration tests to be skipped because the required live scenarios are executed separately. Trusted-TLS verification requires a separate authorized HTTPS environment and is intentionally excluded from the default disposable verification.
+
+Each execution stores logs, summaries and TRX files in a unique directory. Missing dependencies, invalid test reports, failed tests or unexpectedly skipped required tests produce a nonzero exit code.
 
 ## Run with Docker
 
@@ -446,10 +472,10 @@ Keep new implementation aligned with the responsibility boundaries above. Add in
 
 ## Roadmap / not yet implemented
 
-- **US-034 — Core Search Indexing:** Canonical UPSERT/DELETE operations are implemented. End-to-end event consumption, reconciliation, rebuild and production consistency remain separate US-037/047 work.
+- **US-034 — Core Search Indexing:** Canonical revision-aware UPSERT/DELETE operations are implemented and reused by US-037.
 - **US-035 — Search Query Functionality:** The agreed candidate-query subset is implemented and verified as summarized above. Optional fuzzy-enabled Paperless configurations using `ADVANCED_FUZZY_SEARCH_THRESHOLD` are explicitly out of scope; the default non-fuzzy behavior is the target. Compatibility evidence is representative, not exhaustive.
 - **US-036 — Additional Search Capabilities:** Highlights, autocomplete, and MORE_LIKE functionality.
-- **US-037/US-047 — Asynchronous Projection and Indexing:** Reliable event publication, delivery, recovery, and rebuild workflows.
+- **US-037/US-047 — Asynchronous Projection and Indexing:** Search-side Valkey consumption/recovery, controlled fixture reconstruction, and fixture-only alias activation/recovery are implemented. Producer publication, authoritative Paperless reconstruction, concurrent-change reconciliation, and production activation remain separate work.
 - **US-038 — Paperless Search Integration:** ACL integration, candidate enrichment, authoritative permission filtering, and legacy-compatible public search behavior.
 - **US-039/US-040 — Validation and Cutover:** End-to-end compatibility, operational verification, and controlled legacy search retirement.
 - **US-049 — Service-to-Service Security:** Approved service authentication and authorization integration.
@@ -463,3 +489,45 @@ Operational cutover still requires authenticated ACL integration, document synch
 - **US-010:** Search Microservice Extraction Analysis — legacy behavior and extraction boundaries.
 - **US-011:** ADR — Search Microservice Architecture and Integration Strategy.
 - **Dream Team `analysis-artifacts`:** project decisions and architectural diagrams.
+
+### Asynchronous indexing consumer
+
+Search can consume canonical `search.document-upsert.v1` and `search.document-delete.v1` events from Valkey Streams and apply the existing revision-aware indexing operation. It is disabled by default; enabling it does not configure a Paperless producer. US-047 must publish committed projections and preserve the complete event on redelivery. The event field convention for Search is one stream field named `envelope` containing the complete canonical JSON object. The stream entry ID is a transport identifier, not the event ID or revision. Additional or missing fields, oversized bodies and malformed JSON enter quarantine.
+
+Configure the `IndexingConsumer` section, or equivalent environment variables, with `Enabled=true`, `Host`, `Port`, `Stream`, `Group`, `Consumer`, `PollMilliseconds`, `ReclaimMilliseconds`, `BatchSize`, `TimeoutMilliseconds` and `MaxPayloadBytes`. Defaults are `search.indexing.v1`, `search-indexer`, 1000 ms, 60000 ms, 10, 5000 ms and 1048576 bytes respectively; consumer identity and host must be supplied. The group is created at `0-0` when absent, so previously published entries are processed; an existing group is never reset. No stream trimming is performed.
+
+For operational connections set `Tls=true`, `TlsHost` to the certificate hostname, and provide `Username` and `Password` via a secret configuration provider or environment. TLS uses the platform trust store and certificate validation. Insecure connections are allowed only in the Development environment, with `AllowInsecureLocal=true`, a loopback host and no credentials; this setting is intended solely for disposable local tests. Configure broker ACLs, durable persistence, backups and retention separately. Retention must preserve pending entries and the eventual replay/rebuild window; stream ACK does not delete an entry.
+
+Run one active worker per stream and group on standalone Valkey with XAUTOCLAIM deleted-ID reporting (Valkey 7.2+). Use distinct names per environment. The worker alternates fresh reads and pending recovery. Keep the source stream and its control hashes on the same durable broker. Disable eviction, TTLs, trimming (including XADD MAXLEN/MINID) and deletion of referenced entries, provision disk and memory for retention, restrict destructive commands, back up both data and consumer groups together, and select an AOF/fsync and replication policy appropriate to the accepted loss window. Dead letters reference the original entry, including malformed and oversized entries. Keep those entries for the entire recovery period. Broker data loss requires authoritative reconciliation.
+
+**Attempts and outcomes.** Before each engine call the worker saves an attempt and its next eligible UTC time in the group’s attempts hash. A crash or uncertain broker reply during reservation can consume one attempt even if the engine call never started. Polls, reclaim and waiting consume none. The initial call counts toward `MaximumAttempts` (default 5). Retryable failures use `InitialDelayMilliseconds` (5000) doubled per attempt, capped by `MaximumDelayMilliseconds` (60000). Actual redelivery requires both the deadline and the reclaim idle interval, plus scan/poll time. Choose a reclaim interval above normal processing duration and maintain synchronized clocks. An incompatible destination refunds the established attempt, delays that delivery and pauses this worker for the maximum delay. After restart the per-delivery deadline remains in Valkey.
+
+Applied, duplicate and stale outcomes complete through explicit ACK and attempt cleanup. Invalid events, conflicts, terminal errors and exhausted attempts first create an immutable failure record keyed by delivery ID. Redelivery after terminal persistence retries only ACK. If the engine applied a write before a crash, US-034 accepts its duplicate. If the final reservation has an uncertain outcome the worker records that uncertainty for operator recovery. ACK does not imply immediate query visibility.
+
+**Operations.** Use TLS, verified hostname, broker credentials and the same stream/group options for the following CLI commands. They run without starting HTTP or a worker. The status command reports pending count, oldest pending ID, attempt records, terminal, replay and missing-source totals independently of engine readiness. An ID timestamps stream insertion, not the time of first indexing. Use structured worker logs and the per-delivery attempts hash for retry reason and deadline. Terminal counts include historical records even after replay. Missing-source records require investigation and authoritative repair.
+
+```sh
+dotnet run --project src/SearchService.Api -- --indexing-status
+dotnet run --project src/SearchService.Api -- --replay-indexing 1234567890-0
+```
+
+Enforce authorization with broker ACLs for the selected keys and commands. The worker needs group creation/read, reclaim, ACK, hash read/write/cleanup and scripting; deny it XADD. The producer may append only to the Search stream. Give only authorized operators XRANGE/XADD on that stream, read access to the dead-letter hash and write access to the replay audit hash. Restrict scripts and their constituent commands using broker credentials. Control hashes use `<stream>:<group>:attempts|dead|lost|replays`. Preserve them without automatic expiration. Do not grant broad administrative credentials to the application.
+
+Replay reads the original retained envelope and appends its exact bytes as a new delivery with a fresh budget. Repeating the command for the same dead letter returns the recorded publication ID when the replay audit write completed. Valkey scripts do not roll back earlier writes after a later command error; if `XADD` succeeded but recording the replay ID failed, a retry can append a duplicate. Inspect the stream and replay audit hash after an uncertain response. Stable event IDs and US-034 revision-aware indexing make duplicate delivery safe. A failed replay can itself be selected by its new dead-letter ID. A missing source, oversized envelope or incompatible fields prevent replay. Invalid content and conflicting revisions require investigation with Paperless. Only the authoritative producer can issue a corrected revision.
+
+US-047 must publish committed events with stable identities and revisions. The controlled fixture reconstruction and isolated activation workflow is documented in [docs/reconstruction/README.md](docs/reconstruction/README.md); it is not an authoritative Paperless backfill and does not provide production synchronization completeness.
+
+**Verification on disposable resources.** From this repository run the following with Valkey, Elasticsearch 8.19.0 and optionally OpenSearch 2.19.7 listening on the selected loopback ports. The engines need the repository's ICU plugin configuration. The live tests create uniquely named resources and clean up only their own stream, hashes, indices and alias guards. The retry/replay provider scenario injects transient indexing outcomes while exercising the real hosted worker, broker and engine. Worker replacement exercises durable state on a running broker. Backup restore and broker storage-loss behavior require separate operational verification.
+
+```sh
+dotnet restore SearchService.slnx
+dotnet build SearchService.slnx --no-restore
+dotnet test SearchService.slnx --no-build --filter FullyQualifiedName~IndexingConsumerTests
+export US037_TEST_DISPOSABLE=true US037_TEST_VALKEY_PORT=16379
+export US037_TEST_ELASTICSEARCH=http://127.0.0.1:19200/
+# Optional second provider
+export US037_TEST_OPENSEARCH=http://127.0.0.1:19201/
+dotnet test SearchService.slnx --no-build --filter FullyQualifiedName~IndexingConsumerLiveTests
+dotnet test SearchService.slnx --no-build
+dotnet format SearchService.slnx --verify-no-changes --no-restore
+```

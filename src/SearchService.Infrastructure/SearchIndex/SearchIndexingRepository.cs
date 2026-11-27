@@ -69,21 +69,7 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
                 }
                 else { return Classify(current.StatusCode); }
 
-                var body = item.Operation == IndexingOperation.Upsert
-                    ? JsonNode.Parse(item.Envelope.GetProperty("payload").GetRawText())!.AsObject()
-                    : new JsonObject { ["rootDocumentId"] = item.RootDocumentId, ["revision"] = item.Revision };
-                body["rootDocumentId"] = item.RootDocumentId;
-                body["revision"] = item.Revision;
-                body["search_deleted"] = item.Operation == IndexingOperation.Delete;
-                body["search_event_id"] = item.EventId.ToString();
-                body["search_event_hash"] = hash;
-                if (item.Operation == IndexingOperation.Upsert && generation.SupportsTimestampSort)
-                {
-                    body["added_epoch_micros"] = item.AddedEpochMicroseconds
-                        ?? throw new InvalidOperationException("Validated added timestamp is missing.");
-                    body["modified_epoch_micros"] = item.ModifiedEpochMicroseconds
-                        ?? throw new InvalidOperationException("Validated modified timestamp is missing.");
-                }
+                var body = BuildProjection(item, generation.SupportsTimestampSort);
                 if (await _indexManager.ValidateWriteTargetAsync(_writeAlias, cancellationToken) != generation)
                 {
                     return IndexingOutcome.IncompatibleDestination;
@@ -116,10 +102,30 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
         }
     }
 
+    internal static JsonObject BuildProjection(ValidatedIndexingEvent item, bool supportsTimestampSort)
+    {
+        var body = item.Operation == IndexingOperation.Upsert
+            ? JsonNode.Parse(item.Envelope.GetProperty("payload").GetRawText())!.AsObject()
+            : new JsonObject { ["rootDocumentId"] = item.RootDocumentId, ["revision"] = item.Revision };
+        body["rootDocumentId"] = item.RootDocumentId;
+        body["revision"] = item.Revision;
+        body["search_deleted"] = item.Operation == IndexingOperation.Delete;
+        body["search_event_id"] = item.EventId.ToString();
+        body["search_event_hash"] = EventHash(item.Envelope);
+        if (item.Operation == IndexingOperation.Upsert && supportsTimestampSort)
+        {
+            body["added_epoch_micros"] = item.AddedEpochMicroseconds
+                ?? throw new InvalidOperationException("Validated added timestamp is missing.");
+            body["modified_epoch_micros"] = item.ModifiedEpochMicroseconds
+                ?? throw new InvalidOperationException("Validated modified timestamp is missing.");
+        }
+        return body;
+    }
+
     private static IndexingOutcome Classify(HttpStatusCode status) => (int)status is 408 or 429 or >= 500
         ? IndexingOutcome.RetryableFailure : IndexingOutcome.TerminalFailure;
 
-    private static string EventHash(JsonElement envelope)
+    internal static string EventHash(JsonElement envelope)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer)) { WriteCanonical(writer, envelope); }

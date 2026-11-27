@@ -22,9 +22,25 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       SearchEngine__Provider: ${SEARCH_PROVIDER:-Elasticsearch}
       SearchEngine__Endpoint: ${SEARCH_ENDPOINT:-http://elasticsearch:9200}
+      IndexingConsumer__Enabled: "false"
     ports:
       - "127.0.0.1:18082:8080"
     profiles: [api]
+
+  valkey:
+    image: valkey/valkey:9-alpine
+    command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "everysec", "--save", "60", "1", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:16379:6379"
+    volumes:
+      - search-us037-valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    profiles: [dependencies]
 
   elasticsearch:
     image: search-service-elasticsearch:8.19.0-icu
@@ -41,6 +57,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 30
+    restart: unless-stopped
     profiles: [elasticsearch]
 
   opensearch:
@@ -53,4 +70,13 @@ services:
       OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
     ports:
       - "127.0.0.1:19201:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
     profiles: [opensearch]
+
+volumes:
+  search-us037-valkey-data:
