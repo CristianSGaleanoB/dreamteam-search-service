@@ -8,7 +8,8 @@ using SearchService.Infrastructure.SearchIndex;
 var initializeIndex = args.Length == 1 && args[0] == "--initialize-search-index";
 var prepareIndex = args.Length == 1 && args[0] == "--prepare-search-index";
 var administrative = args.Length > 0 && args[0] is "--indexing-status" or "--replay-indexing";
-var reconstruction = args.Length > 0 && args[0] is "--reconstruct" or "--reconstruction-status" or "--abandon-reconstruction";
+var reconstruction = args.Length > 0 && args[0] is "--reconstruct" or "--reconstruction-status" or "--abandon-reconstruction"
+    or "--activate-reconstruction" or "--activation-status" or "--recover-activation";
 var builder = WebApplication.CreateBuilder(initializeIndex || prepareIndex || administrative || reconstruction ? [] : args);
 if (administrative)
 {
@@ -60,11 +61,17 @@ if (reconstruction)
     {
         var status = args[0] == "--reconstruction-status";
         var abandon = args[0] == "--abandon-reconstruction";
+        var activate = args[0] == "--activate-reconstruction";
+        var activationStatus = args[0] == "--activation-status";
+        var recoverActivation = args[0] == "--recover-activation";
         var requiredArguments = args[0] switch
         {
             "--reconstruct" => 5,
             "--reconstruction-status" => 2,
             "--abandon-reconstruction" => 3,
+            "--activate-reconstruction" => 10,
+            "--activation-status" => 2,
+            "--recover-activation" => 9,
             _ => -1,
         };
         if (args.Length != requiredArguments || !Guid.TryParseExact(args[1], "N", out var id))
@@ -88,7 +95,31 @@ if (reconstruction)
         var read = builder.Configuration["SearchIndex:ReadAlias"] ?? "paperless-search-read";
         var write = builder.Configuration["SearchIndex:WriteAlias"] ?? "paperless-search-write";
 
-        if (status)
+        if (activationStatus)
+        {
+            var activationJson = await store.ActivationStatusAsync(id, ct);
+            if (activationJson is null)
+            {
+                Console.WriteLine("Unknown activation run.");
+            }
+            else
+            {
+                var run = System.Text.Json.JsonSerializer.Deserialize<ActivationRun>(activationJson)
+                    ?? throw new InvalidDataException("Invalid activation state.");
+                if (run.Id != id.ToString("N")
+                    || run.Provider != provider
+                    || run.EnvironmentId != environmentId
+                    || run.ReadAlias != read
+                    || run.WriteAlias != write)
+                {
+                    throw new InvalidDataException("Activation run belongs to a different engine or configuration.");
+                }
+
+                Console.WriteLine($"ownerActive={await store.IsActivationOwnerAsync(id, ct)}");
+                Console.WriteLine(activationJson);
+            }
+        }
+        else if (status)
         {
             var json = await store.RebuildStatusAsync(id, ct);
             if (json is null)
@@ -129,6 +160,47 @@ if (reconstruction)
 
                 await coordinator.AbandonAsync(id, true, ct);
                 Console.WriteLine($"Reconstruction recovery completed without deleting engine resources for run {id:N}.");
+            }
+            else if (activate || recoverActivation)
+            {
+                var expectedMode = activate
+                    ? args[4] == "--mode" && args[5] == "fixture"
+                    : args[3] == "--mode" && args[4] == "fixture";
+                var expectedConfirmations = activate
+                    ? args[6] == "--confirm-fixture-only"
+                        && args[7] == "--confirm-writers-stopped"
+                        && args[8] == "--confirm-publication-drained"
+                        && args[9] == "--confirm-integrity-reviewed"
+                    : args[2] == "--confirm-process-stopped"
+                        && args[5] == "--confirm-fixture-only"
+                        && args[6] == "--confirm-writers-stopped"
+                        && args[7] == "--confirm-publication-drained"
+                        && args[8] == "--confirm-integrity-reviewed";
+                if (!expectedMode || !expectedConfirmations)
+                {
+                    throw new ArgumentException("Explicit fixture mode and all offline activation confirmations are required.");
+                }
+
+                var confirmations = new FixtureActivationConfirmations(true, true, true, true);
+                var activation = new ReconstructionActivation(
+                    app.Services.GetRequiredService<ISearchEngineTransport>(),
+                    app.Services.GetRequiredService<ElasticsearchIndexManager>(),
+                    store,
+                    provider,
+                    endpoint,
+                    read,
+                    write,
+                    builder.Environment.IsDevelopment());
+                if (activate)
+                {
+                    await activation.ActivateFixtureAsync(id, args[2], args[3], confirmations, ct);
+                    Console.WriteLine($"Fixture generation activation completed for run {id:N}.");
+                }
+                else
+                {
+                    await activation.RecoverFixtureAsync(id, confirmations, true, ct);
+                    Console.WriteLine($"Fixture generation activation recovery completed for run {id:N}.");
+                }
             }
             else
             {

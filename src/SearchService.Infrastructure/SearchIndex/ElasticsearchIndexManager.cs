@@ -10,6 +10,8 @@ namespace SearchService.Infrastructure.SearchIndex;
 
 public sealed class SearchIndexException(string message) : Exception(message);
 internal sealed record SearchWriteTarget(string Index, bool SupportsTimestampSort);
+public sealed record SearchGenerationIdentity(string Name, string Uuid, bool SupportsTimestampSort);
+public enum GenerationSwitchObservation { Original, Replacement, Unexpected }
 
 internal sealed class SearchIndexInspectionException(HttpStatusCode status) : Exception
 {
@@ -44,6 +46,263 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
 
     private static string RoleGuardName(string alias)
         => RoleGuardPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(alias)));
+
+    public static string GenerationGuard(string alias) => GuardName(alias);
+    public static string RoleGuard(string alias) => RoleGuardName(alias);
+
+    public async Task<string> GetClusterIdentityAsync(CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(HttpMethod.Get, "/", null, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SearchIndexException("Unable to inspect search engine identity.");
+        }
+
+        try
+        {
+            var root = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+            var identity = root?["cluster_uuid"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(identity) || identity == "_na_")
+            {
+                throw new SearchIndexException("Search engine cluster identity is unavailable.");
+            }
+
+            return identity;
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Unable to inspect search engine identity.");
+        }
+    }
+
+    public async Task<SearchGenerationIdentity> GetGenerationIdentityAsync(string index, CancellationToken cancellationToken)
+    {
+        ValidateName(index);
+        using var response = await SendAsync(HttpMethod.Get, $"/{index}", null, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SearchIndexException("Unable to inspect search generation.");
+        }
+
+        try
+        {
+            var root = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+            var generation = root?[index];
+            var uuid = generation?["settings"]?["index"]?["uuid"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(uuid))
+            {
+                throw new SearchIndexException("Search generation identity is unavailable.");
+            }
+
+            var version = await ValidateExistingAsync(response, index, cancellationToken);
+            return new(index, uuid, version == SearchIndexDefinition.Version);
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Unable to inspect search generation.");
+        }
+    }
+
+    public async Task ValidateGenerationAliasesAsync(
+        SearchGenerationIdentity generation,
+        string readAlias,
+        string writeAlias,
+        CancellationToken cancellationToken)
+    {
+        var current = await GetGenerationIdentityAsync(generation.Name, cancellationToken);
+        if (current != generation)
+        {
+            throw new SearchIndexException("Search generation identity or mapping changed.");
+        }
+
+        await ValidateAliasAsync(generation.Name, readAlias, false, cancellationToken, readFilter: true);
+        await ValidateAliasAsync(generation.Name, writeAlias, true, cancellationToken);
+        await ValidateAliasAsync(generation.Name, GuardName(readAlias), true, cancellationToken);
+        await ValidateAliasAsync(generation.Name, GuardName(writeAlias), true, cancellationToken);
+        await ValidateAliasAsync(ReadRoleIndex, RoleGuardName(readAlias), true, cancellationToken);
+        await ValidateAliasAsync(WriteRoleIndex, RoleGuardName(writeAlias), true, cancellationToken);
+    }
+
+    public async Task<GenerationSwitchObservation> ObserveGenerationSwitchAsync(
+        SearchGenerationIdentity original,
+        SearchGenerationIdentity replacement,
+        string readAlias,
+        string writeAlias,
+        CancellationToken cancellationToken,
+        string? temporaryReadAlias = null,
+        string? temporaryWriteAlias = null)
+    {
+        var read = await TryResolveAliasAsync(readAlias, cancellationToken);
+        var write = await TryResolveAliasAsync(writeAlias, cancellationToken);
+        var originalTopology = read == original.Name && write == original.Name;
+        var replacementTopology = read == replacement.Name && write == replacement.Name;
+
+        if (!originalTopology && !replacementTopology)
+        {
+            return GenerationSwitchObservation.Unexpected;
+        }
+
+        var active = replacementTopology ? replacement : original;
+        try
+        {
+            await ValidateGenerationAliasesAsync(active, readAlias, writeAlias, cancellationToken);
+            if (replacementTopology)
+            {
+                await ValidateAliasNotOnGenerationAsync(original.Name, GuardName(readAlias), cancellationToken);
+                await ValidateAliasNotOnGenerationAsync(original.Name, GuardName(writeAlias), cancellationToken);
+                if (temporaryReadAlias is not null && temporaryWriteAlias is not null)
+                {
+                    foreach (var alias in new[]
+                    {
+                        temporaryReadAlias,
+                        temporaryWriteAlias,
+                        GuardName(temporaryReadAlias),
+                        GuardName(temporaryWriteAlias),
+                        RoleGuardName(temporaryReadAlias),
+                        RoleGuardName(temporaryWriteAlias),
+                    })
+                    {
+                        await ValidateAliasAbsentAsync(alias, cancellationToken);
+                    }
+                }
+                return GenerationSwitchObservation.Replacement;
+            }
+
+            await ValidateGenerationAliasesAsync(original, readAlias, writeAlias, cancellationToken);
+            await ValidateAliasNotOnGenerationAsync(replacement.Name, GuardName(readAlias), cancellationToken);
+            await ValidateAliasNotOnGenerationAsync(replacement.Name, GuardName(writeAlias), cancellationToken);
+            if (temporaryReadAlias is not null && temporaryWriteAlias is not null)
+            {
+                await ValidateGenerationAliasesAsync(replacement, temporaryReadAlias, temporaryWriteAlias, cancellationToken);
+            }
+            return GenerationSwitchObservation.Original;
+        }
+        catch (SearchIndexException)
+        {
+            return GenerationSwitchObservation.Unexpected;
+        }
+    }
+
+    public async Task<GenerationSwitchObservation> SwitchGenerationAsync(
+        SearchGenerationIdentity original,
+        SearchGenerationIdentity replacement,
+        string readAlias,
+        string writeAlias,
+        string? temporaryReadAlias,
+        string? temporaryWriteAlias,
+        CancellationToken cancellationToken)
+    {
+        if (original.Name == replacement.Name || original.Uuid == replacement.Uuid
+            || !replacement.SupportsTimestampSort)
+        {
+            throw new SearchIndexException("Search generations are not distinct compatible v3 generations.");
+        }
+
+        await ValidateGenerationAliasesAsync(original, readAlias, writeAlias, cancellationToken);
+        if ((temporaryReadAlias is null) != (temporaryWriteAlias is null))
+        {
+            throw new SearchIndexException("Both temporary reconstruction aliases are required together.");
+        }
+
+        if (temporaryReadAlias is not null && temporaryWriteAlias is not null)
+        {
+            await ValidateGenerationAliasesAsync(replacement, temporaryReadAlias, temporaryWriteAlias, cancellationToken);
+        }
+        else
+        {
+            var current = await GetGenerationIdentityAsync(replacement.Name, cancellationToken);
+            if (current != replacement) { throw new SearchIndexException("Replacement generation identity changed."); }
+        }
+
+        var actions = new JsonArray
+        {
+            Remove(original.Name, readAlias),
+            Remove(original.Name, writeAlias),
+            Remove(original.Name, GuardName(readAlias)),
+            Remove(original.Name, GuardName(writeAlias)),
+        };
+        if (temporaryReadAlias is not null && temporaryWriteAlias is not null)
+        {
+            actions.Add(Remove(replacement.Name, temporaryReadAlias));
+            actions.Add(Remove(replacement.Name, temporaryWriteAlias));
+            actions.Add(Remove(replacement.Name, GuardName(temporaryReadAlias)));
+            actions.Add(Remove(replacement.Name, GuardName(temporaryWriteAlias)));
+            actions.Add(Remove(ReadRoleIndex, RoleGuardName(temporaryReadAlias)));
+            actions.Add(Remove(WriteRoleIndex, RoleGuardName(temporaryWriteAlias)));
+        }
+        actions.Add(Add(replacement.Name, readAlias, false, readFilter: true));
+        actions.Add(Add(replacement.Name, writeAlias, true));
+        actions.Add(Add(replacement.Name, GuardName(readAlias), true));
+        actions.Add(Add(replacement.Name, GuardName(writeAlias), true));
+
+        var responseConfirmed = false;
+        try
+        {
+            using var response = await SendAsync(HttpMethod.Post, "/_aliases", new JsonObject { ["actions"] = actions }, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                var errorsNode = body?["errors"];
+                var errors = false;
+                var hasErrors = errorsNode is JsonValue errorsValue && errorsValue.TryGetValue<bool>(out errors);
+                responseConfirmed = body?["acknowledged"]?.GetValue<bool>() == true
+                    && (errorsNode is null || hasErrors && !errors);
+            }
+        }
+        catch (Exception error) when (error is SearchEngineConnectionException or TimeoutException or HttpRequestException or OperationCanceledException)
+        {
+            if (cancellationToken.IsCancellationRequested) { throw; }
+        }
+
+        var observed = await ObserveGenerationSwitchAsync(
+            original,
+            replacement,
+            readAlias,
+            writeAlias,
+            cancellationToken,
+            temporaryReadAlias,
+            temporaryWriteAlias);
+        if (responseConfirmed || observed == GenerationSwitchObservation.Replacement)
+        {
+            return observed;
+        }
+
+        return GenerationSwitchObservation.Unexpected;
+    }
+
+    private async Task<string?> TryResolveAliasAsync(string alias, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound) { return null; }
+        if (!response.IsSuccessStatusCode) { throw new SearchIndexException("Unable to inspect public search aliases."); }
+
+        try
+        {
+            var indices = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?.AsObject();
+            if (indices?.Count != 1 || indices.First().Value?["aliases"]?[alias] is null)
+            {
+                return null;
+            }
+
+            return indices.First().Key;
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Unable to inspect public search aliases.");
+        }
+    }
+
+    private static JsonObject Remove(string index, string alias) => new()
+    {
+        ["remove"] = new JsonObject { ["index"] = index, ["alias"] = alias, ["must_exist"] = true },
+    };
+
+    private static JsonObject Add(string index, string alias, bool isWrite, bool readFilter = false)
+    {
+        var definition = new JsonObject { ["index"] = index, ["alias"] = alias, ["is_write_index"] = isWrite };
+        if (readFilter) { definition["filter"] = ReadFilter(); }
+        return new JsonObject { ["add"] = definition };
+    }
 
     public Task PrepareGenerationAsync(string index, CancellationToken cancellationToken)
         => EnsureAsync(index, null, null, cancellationToken);
@@ -332,7 +591,12 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         ["bool"] = new JsonObject { ["must_not"] = new JsonArray { new JsonObject { ["term"] = new JsonObject { ["search_deleted"] = true } } } },
     };
 
-    private async Task ValidateAliasAsync(string index, string alias, bool isWriteIndex, CancellationToken cancellationToken, bool readFilter = false)
+    private async Task ValidateAliasAsync(
+        string index,
+        string alias,
+        bool isWriteIndex,
+        CancellationToken cancellationToken,
+        bool readFilter = false)
     {
         using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
         if (!response.IsSuccessStatusCode)
@@ -349,6 +613,40 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         {
             throw new SearchIndexException("Unable to inspect search aliases.");
         }
+    }
+
+    private async Task ValidateAliasNotOnGenerationAsync(string index, string alias, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound) { return; }
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SearchIndexException("Unable to inspect search aliases.");
+        }
+
+        try
+        {
+            var indices = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken))?.AsObject();
+            if (indices is null || indices.ContainsKey(index))
+            {
+                throw new SearchIndexException("A generation guard remains attached to the inactive generation.");
+            }
+        }
+        catch (JsonException)
+        {
+            throw new SearchIndexException("Unable to inspect search aliases.");
+        }
+    }
+
+    private async Task ValidateAliasAbsentAsync(string alias, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"/_alias/{alias}", null, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound) { return; }
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SearchIndexException("Unable to inspect search aliases.");
+        }
+        throw new SearchIndexException("Temporary reconstruction alias or guard remains after activation.");
     }
 
     private static void ValidateAliasDefinition(JsonObject? indices, string index, string alias, bool isWriteIndex, bool readFilter)

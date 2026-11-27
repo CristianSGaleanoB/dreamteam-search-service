@@ -27,7 +27,13 @@ public sealed record RebuildRun(
     int Expected,
     long Processed,
     string Phase,
-    string ValidationResult);
+    string ValidationResult,
+    string? ClusterIdentity = null,
+    string? OriginalIndex = null,
+    string? OriginalIndexUuid = null,
+    string? TargetIndexUuid = null,
+    bool OriginalSupportsTimestampSort = false,
+    string SourceKind = "Unspecified");
 
 public sealed class Reconstruction(
     ISearchEngineTransport transport,
@@ -142,7 +148,8 @@ public sealed class Reconstruction(
             manifest.Length,
             0,
             "Preparing",
-            "NotValidated");
+            "NotValidated",
+            SourceKind: feed is FileReconstructionFeed ? "Fixture" : "Unsupported");
         await state.BeginRebuildAsync(run, ct);
 
         try
@@ -161,6 +168,18 @@ public sealed class Reconstruction(
                 throw new InvalidDataException("Unexpected active alias topology.");
             }
 
+            var clusterIdentity = await manager.GetClusterIdentityAsync(ct);
+            var original = await manager.GetGenerationIdentityAsync(activeRead.Index, ct);
+            await manager.ValidateGenerationAliasesAsync(original, read, write, ct);
+            run = run with
+            {
+                ClusterIdentity = clusterIdentity,
+                OriginalIndex = original.Name,
+                OriginalIndexUuid = original.Uuid,
+                OriginalSupportsTimestampSort = original.SupportsTimestampSort,
+            };
+            await state.SaveRebuildAsync(run, false, ct);
+
             foreach (var name in new[] { target, temporaryRead, temporaryWrite })
             {
                 await state.EnsureRebuildOwnerAsync(id, ct);
@@ -174,12 +193,23 @@ public sealed class Reconstruction(
             await state.EnsureRebuildOwnerAsync(id, ct);
             await bootstrap.RunAsync(target, temporaryRead, temporaryWrite, ct);
 
+            var targetIdentity = await manager.GetGenerationIdentityAsync(target, ct);
+            await manager.ValidateGenerationAliasesAsync(targetIdentity, temporaryRead, temporaryWrite, ct);
+            if (!targetIdentity.SupportsTimestampSort)
+            {
+                throw new InvalidDataException("Replacement generation does not use the required v3 mapping.");
+            }
+            run = run with { TargetIndexUuid = targetIdentity.Uuid };
+            await state.SaveRebuildAsync(run, false, ct);
+
             async Task VerifyTarget()
             {
                 await state.EnsureRebuildOwnerAsync(id, ct);
+                var identity = await manager.GetGenerationIdentityAsync(target, ct);
                 var resolvedWrite = await manager.ValidateWriteTargetAsync(temporaryWrite, ct);
                 var resolvedRead = await manager.ValidateReadTargetAsync(temporaryRead, ct);
                 if (resolvedWrite.Index != target || resolvedRead.Index != target
+                    || identity.Uuid != run.TargetIndexUuid || !identity.SupportsTimestampSort
                     || !resolvedWrite.SupportsTimestampSort || !resolvedRead.SupportsTimestampSort)
                 {
                     throw new InvalidDataException("Replacement generation or aliases are incompatible.");
@@ -246,10 +276,15 @@ public sealed class Reconstruction(
                     ct);
             }
 
-            if (!JsonNode.DeepEquals(active, await InspectAsync($"/_alias/{read},{write}", ct)))
+            if (await manager.GetClusterIdentityAsync(ct) != run.ClusterIdentity
+                || run.OriginalIndex is null || run.OriginalIndexUuid is null
+                || await manager.GetGenerationIdentityAsync(run.OriginalIndex, ct) is not { } currentOriginal
+                || currentOriginal.Uuid != run.OriginalIndexUuid
+                || !JsonNode.DeepEquals(active, await InspectAsync($"/_alias/{read},{write}", ct)))
             {
                 throw new InvalidOperationException("Public aliases changed during reconstruction.");
             }
+            await manager.ValidateGenerationAliasesAsync(currentOriginal, read, write, ct);
 
             run = run with { Phase = "Validated", ValidationResult = "Passed" };
             await state.SaveRebuildAsync(run, true, ct);
