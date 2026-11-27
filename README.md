@@ -30,13 +30,51 @@ A complete one-hit response is shown below. For a partial page, repeat the reque
 {"hits":[{"rootDocumentId":42,"candidateRank":1}],"candidateCount":{"value":1,"relation":"EXACT"},"hasMore":false,"nextCursor":null}
 ```
 
-**Service identity.** The default host returns 401. US-049 must supply middleware that authenticates the service, authorizes the candidates operation and installs the server-side `CandidateServiceCaller` feature with a stable service ID and permission decision. US-045 must present the corresponding service credential. Request headers and correlation IDs cannot establish that identity. A trusted deadline can bound the request. For ADVANCED date expressions, supply the Paperless query timezone through the trusted feature. The original temporal context is retained across continuation. Configure the filtered `SearchIndex:ReadAlias` for execution and the pagination key described above for multi-page results.
+**Service identity.** The default host returns 401. US-049 supplies optional middleware that authenticates the service, authorizes the candidates operation and installs the server-side `CandidateServiceCaller` feature with a stable service ID and permission decision. US-045 must present the corresponding service credential. Request headers and correlation IDs cannot establish that identity. A trusted deadline can bound the request. For ADVANCED date expressions, supply the Paperless query timezone through the trusted feature. The original temporal context is retained across continuation. Configure the filtered `SearchIndex:ReadAlias` for execution and the pagination key described above for multi-page results.
+
+### Provision Search identities
+
+The `tools/search_iam_provision.py` tool provisions two independent confidential
+clients in an **existing** Keycloak realm. It requires Python 3, an HTTPS URL
+whose hostname resolves from the machine running the command, a trusted CA, an
+existing Keycloak administrator, and three private files containing the admin
+password and two distinct Search client secrets. Generate the secrets privately
+and never commit them. The tool refuses conflicting existing clients or scopes;
+it does not change OCR identities. Newly created clients have inherited default
+and optional scopes removed before their Search-specific scope is assigned.
+
+```sh
+python tools/search_iam_provision.py \
+  --keycloak-url https://keycloak.example:18443 --realm ocr-svc6 \
+  --ca-file /private/keycloak-ca.pem --admin-user ADMIN_NAME \
+  --admin-password-file /private/admin-password \
+  --django-secret-file /private/django-search-secret \
+  --acl-secret-file /private/acl-search-secret
+```
+
+The command can be run again with the same secrets. If an interrupted operation
+leaves a conflicting client, inspect it in Keycloak before changing it; the tool
+does not overwrite existing security settings. The identities are
+`paperless-django-search` (audience `paperless-search-acl`, scope `search.request`)
+and `paperless-acl-search` (audience `search-service`, scope `search.query`).
+This provisions authentication only; it does not enable Search delegation or
+replace Paperless document authorization. Run the tool's local tests with
+`python -m unittest tools/test_search_iam_provision.py`.
 
 **Errors.** Every operation error includes `code`, a safe `message`, `retryable` and `correlationId`. The server generates a diagnostic UUID when the incoming correlation header is missing or invalid. The HTTP body budget is 128 KiB. Malformed JSON, incompatible request shapes, invalid modes, dates, numbers, excessive query length and invalid cursors return the US-024 400 codes. ADVANCED parser errors can include field-level `details`. A well-formed expression outside the translated subset or a blocked sort returns 400 `INVALID_QUERY`. Phrase, field-specific pattern and nested-metadata support depends on the configured mapping/analyzer; exact timestamp sorts and `added`/`modified` ADVANCED filters require a v3-compatible read generation. MORE_LIKE execution and missing operational capabilities return 503 `SERVICE_UNAVAILABLE` with `retryable:false`. A missing temporal context also makes date queries unavailable.
 
 An unauthenticated service receives 401 and a forbidden service receives 403. An expired cursor returns 410. Overload, transient dependency failure and deadline expiry return 429, 503 and 504 respectively with advisory retryability. Unexpected failures return 500 `INTERNAL_ERROR`. See the [canonical codes and response schemas](docs/interfaces/search/search-api.v1.yaml). Each disposable provider test also sends a TITLE request through the real ASP.NET Core route using a test-installed trusted caller.
 
 ## Search engine connection
+
+### Service authentication (in progress)
+
+Search can validate a Keycloak JWT when `SearchAuthentication__Enabled=true`. Configure
+`SearchAuthentication__Authority` with the exact HTTPS issuer, and set `Audience`, `Scope`,
+and `ClientId` under the same prefix to the approved Search values. The client must be
+restricted in Keycloak to the intended ACL machine identity. The endpoint rejects calls
+when no trusted identity is installed; disabling this configuration does not make it public.
+The ACL host integration, provisioning, and verification against Keycloak remain incomplete.
 
 The `SearchEngine` configuration section selects one engine per service instance. The HTTP transport is shared by future indexing and query adapters; it does not create or delete indices.
 

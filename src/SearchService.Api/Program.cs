@@ -8,6 +8,7 @@ var prepareIndex = args.Length == 1 && args[0] == "--prepare-search-index";
 var builder = WebApplication.CreateBuilder(initializeIndex || prepareIndex ? [] : args);
 
 builder.Services.AddControllers();
+var searchAuthentication = builder.Services.AddSearchAuthentication(builder.Configuration);
 builder.Services.AddSearchEngine(builder.Configuration);
 builder.Services.AddHealthChecks().AddCheck<SearchEngineHealthCheck>("search-engine", tags: ["ready"]);
 
@@ -55,6 +56,7 @@ if (initializeIndex || prepareIndex)
     return;
 }
 
+if (searchAuthentication) { app.UseAuthentication(); }
 app.MapControllers();
 app.MapPost("/api/v1/search/candidates", (Delegate)CandidateEndpoint.HandleAsync);
 
