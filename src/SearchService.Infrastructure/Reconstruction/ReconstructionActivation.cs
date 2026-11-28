@@ -320,6 +320,8 @@ public sealed class ReconstructionActivation(
         CancellationToken ct)
     {
         await PostAsync($"/{target}/_refresh", null, ct);
+        // A replacement prepared by an earlier version holds the projection its own mapping supports.
+        var generation = await manager.ValidateReadTargetAsync(readAlias, ct);
         var manifestById = feed.Manifest.ToDictionary(item => item.Id);
         var seen = 0;
         await foreach (var envelope in feed.EventsAsync(ct))
@@ -343,7 +345,7 @@ public sealed class ReconstructionActivation(
             using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
             var source = JsonNode.Parse(document.RootElement.GetProperty("_source").GetRawText())
                 ?? throw new InvalidDataException("Replacement document source is missing.");
-            var expectedProjection = SearchIndexingRepository.BuildProjection(item, true);
+            var expectedProjection = SearchIndexingRepository.BuildProjection(item, generation);
             if (!JsonNode.DeepEquals(source, expectedProjection))
             {
                 throw new InvalidDataException("Replacement physical projection differs from the canonical snapshot event.");

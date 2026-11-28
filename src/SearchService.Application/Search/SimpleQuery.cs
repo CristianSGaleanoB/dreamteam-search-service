@@ -18,19 +18,17 @@ internal static partial class SimpleQueryCompiler
     [GeneratedRegex(@"\S+")]
     private static partial Regex Chunks();
 
-    internal static SimpleQuery Compile(TextCandidateRequest request)
+    internal static SimpleQuery Compile(TextCandidateRequest request) => Compile(request.Mode, request.QueryText);
+
+    internal static SimpleQuery Compile(SearchMode mode, string queryText)
     {
-        SimpleTarget[] targets = request.Mode switch
+        SimpleTarget[] targets = mode switch
         {
             SearchMode.Title => [new(SimpleField.Title, 2)],
             SearchMode.Text => [new(SimpleField.Title, 2), new(SimpleField.Content, 1)],
-            _ => throw new ArgumentException("Expected a simple query mode.", nameof(request)),
+            _ => throw new ArgumentException("Expected a simple query mode.", nameof(mode)),
         };
-        // ICU-backed String.Normalize rejects U+FFFE on .NET. This noncharacter
-        // is a valid scalar and a canonical composition boundary.
-        string text = request.QueryText.Contains('\uFFFE')
-            ? string.Join('\uFFFE', request.QueryText.Split('\uFFFE').Select(part => part.Normalize()))
-            : request.QueryText.Normalize();
+        string text = Normalize(queryText);
 
         var literals = new List<string>();
         foreach (var match in Chunks().EnumerateMatches(text))
@@ -44,10 +42,17 @@ internal static partial class SimpleQueryCompiler
         var tokens = literals.Select(literal => new SimpleToken(literal,
             literals.Count > 1 && literal.EnumerateRunes().All(SimpleUnicodeData.IsDecimal)
                 ? TokenMatch.DecimalAtBoundary : TokenMatch.Infix)).ToArray();
-        return new(targets, tokens, request.Mode == SearchMode.Text ? SimpleField.Content : SimpleField.Title, BigramRuns(text));
+        return new(targets, tokens, mode == SearchMode.Text ? SimpleField.Content : SimpleField.Title, BigramRuns(text));
     }
 
-    private static string Fold(ReadOnlySpan<char> chunk)
+    // ICU-backed String.Normalize rejects U+FFFE on .NET. This noncharacter
+    // is a valid scalar and a canonical composition boundary.
+    internal static string Normalize(string value) => value.Contains('\uFFFE')
+        ? string.Join('\uFFFE', value.Split('\uFFFE').Select(part => part.Normalize()))
+        : value.Normalize();
+
+    /// <summary>Lowercase and ASCII-fold with the table generated from the legacy tokenizer.</summary>
+    internal static string Fold(ReadOnlySpan<char> chunk)
     {
         var output = new StringBuilder();
         foreach (var rune in chunk.EnumerateRunes())

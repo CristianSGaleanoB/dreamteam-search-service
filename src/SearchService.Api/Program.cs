@@ -264,7 +264,7 @@ if (initializeIndex || prepareIndex)
 
 if (searchAuthentication) { app.UseAuthentication(); }
 app.MapControllers();
-app.MapPost("/api/v1/search/candidates", (Delegate)CandidateEndpoint.HandleAsync);
+app.MapSearchEndpoints();
 
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });

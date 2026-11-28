@@ -39,6 +39,96 @@ public sealed class ReconstructionLiveTests
     public Task OpenSearch_reconstruction_preserves_the_active_generation_and_recovers_interruption() =>
         VerifyAsync("US037_TEST_OPENSEARCH", "OpenSearch", "2.19.7");
 
+    [ReconstructionEngineFact("US037_TEST_ELASTICSEARCH")]
+    public Task Elasticsearch_activates_a_replacement_prepared_before_the_suggestion_fields() =>
+        VerifyEarlierReplacementsAsync("US037_TEST_ELASTICSEARCH", "Elasticsearch");
+
+    [ReconstructionEngineFact("US037_TEST_OPENSEARCH")]
+    public Task OpenSearch_activates_a_replacement_prepared_before_the_suggestion_fields() =>
+        VerifyEarlierReplacementsAsync("US037_TEST_OPENSEARCH", "OpenSearch");
+
+    private static async Task VerifyEarlierReplacementsAsync(string endpointVariable, string provider)
+    {
+        // Without visibility keys, then without autocomplete words either.
+        foreach (var autocomplete in new[] { true, false })
+        {
+            var definition = SearchIndexDefinition.Create();
+            SearchIndexDefinition.RemoveVisibility(definition);
+            if (!autocomplete) { SearchIndexDefinition.RemoveAutocomplete(definition); }
+            await ActivateEarlierReplacementAsync(endpointVariable, provider, definition);
+        }
+    }
+
+    private static async Task ActivateEarlierReplacementAsync(string endpointVariable, string provider, JsonObject definition)
+    {
+        var endpoint = new Uri(Environment.GetEnvironmentVariable(endpointVariable)!);
+        Assert.True(endpoint.IsLoopback);
+        var port = int.Parse(Environment.GetEnvironmentVariable("US037_TEST_VALKEY_PORT")!, System.Globalization.CultureInfo.InvariantCulture);
+        var suffix = Guid.NewGuid().ToString("N");
+        var (stream, group) = ($"us037-earlier-{suffix}", $"earlier-{suffix}");
+        var (active, read, write) = ($"us037-active-{suffix}", $"us037-read-{suffix}", $"us037-write-{suffix}");
+        var runId = Guid.NewGuid();
+        var target = $"paperless-rebuild-{runId:N}";
+        var (temporaryRead, temporaryWrite) = (target + "-read", target + "-write");
+        using var broker = await ConnectionMultiplexer.ConnectAsync($"127.0.0.1:{port}");
+        var database = broker.GetDatabase();
+        using var client = new HttpClient { BaseAddress = endpoint };
+        using var transport = new SearchEngineTransport(new HttpClient { BaseAddress = endpoint }, Options.Create(new SearchEngineOptions { Provider = provider }));
+        var state = new ValkeyIndexingStream(Options.Create(new IndexingConsumerOptions
+        {
+            Enabled = true,
+            Host = "127.0.0.1",
+            Port = port,
+            Tls = false,
+            AllowInsecureLocal = true,
+            Stream = stream,
+            Group = group,
+            Consumer = "reconstruction-test",
+        }));
+        try
+        {
+            var manager = new ElasticsearchIndexManager(transport);
+            await manager.InitializeAsync(active, read, write, CancellationToken.None);
+            using (var created = await client.PutAsync($"/{target}", new StringContent(definition.ToJsonString(), Encoding.UTF8, "application/json")))
+            {
+                created.EnsureSuccessStatusCode();
+            }
+            await manager.InitializeAsync(target, temporaryRead, temporaryWrite, CancellationToken.None);
+
+            var fixture = FixturePath();
+            var digest = Digest(fixture);
+            string boundary;
+            using (var feed = new FileReconstructionFeed(fixture, digest))
+            {
+                boundary = feed.Boundary;
+                var operation = new SearchIndexingRepository(transport, temporaryWrite);
+                await foreach (var envelope in feed.EventsAsync(CancellationToken.None))
+                {
+                    Assert.Equal(IndexingOutcome.Applied, await operation.ApplyAsync(envelope, CancellationToken.None));
+                }
+            }
+            var original = await manager.GetGenerationIdentityAsync(active, CancellationToken.None);
+            var replacement = await manager.GetGenerationIdentityAsync(target, CancellationToken.None);
+            var run = new RebuildRun(runId.ToString("N"), boundary, digest, provider,
+                Reconstruction.CreateEnvironmentId(endpoint.ToString()), target, read, write, temporaryRead, temporaryWrite, 2, 2,
+                "Validated", "Passed", await manager.GetClusterIdentityAsync(CancellationToken.None), active, original.Uuid,
+                replacement.Uuid, original.SupportsTimestampSort, "Fixture");
+            await database.HashSetAsync($"{stream}:{group}:rebuilds", run.Id, JsonSerializer.Serialize(run));
+
+            await new ReconstructionActivation(transport, manager, state, provider, endpoint.ToString(), read, write, true)
+                .ActivateFixtureAsync(runId, fixture, digest, FixtureConfirmations(), CancellationToken.None);
+
+            await AssertPublicTopologyAsync(client, target, read, write);
+            Assert.Equal("Activated", (await ReadActivationRunAsync(database, stream, group, runId)).Phase);
+        }
+        finally
+        {
+            var failures = await CleanupAsync(client, database, stream, group, [active, target], [read, write, temporaryRead, temporaryWrite]);
+            await state.DisposeAsync();
+            Assert.Empty(failures);
+        }
+    }
+
     private static async Task VerifyAsync(string endpointVariable, string provider, string expectedVersion)
     {
         var endpoint = new Uri(Environment.GetEnvironmentVariable(endpointVariable)!);

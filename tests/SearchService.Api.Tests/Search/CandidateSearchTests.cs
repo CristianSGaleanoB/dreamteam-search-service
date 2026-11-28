@@ -36,6 +36,15 @@ public class CandidateSearchTests
             Token = cancellationToken;
             return OnExecute(cancellationToken);
         }
+        internal MoreLikeCandidateRequest? Similar { get; private set; }
+        public Task<CandidateResult> ExecuteAsync(MoreLikeCandidateRequest request, CandidateExecutionContext context,
+            CancellationToken cancellationToken)
+        {
+            Similar = request;
+            Context = context;
+            Token = cancellationToken;
+            return OnExecute(cancellationToken);
+        }
     }
 
     [Theory]
@@ -128,16 +137,27 @@ public class CandidateSearchTests
     }
 
     [Theory]
-    [InlineData(0L, CandidateFailure.InvalidRequest)]
-    [InlineData(-1L, CandidateFailure.InvalidRequest)]
-    [InlineData(1L, CandidateFailure.CapabilityUnavailable)]
-    [InlineData(long.MaxValue, CandidateFailure.CapabilityUnavailable)]
-    public async Task MoreLikeIsValidatedAndNeverExecuted(long seed, CandidateFailure kind)
+    [InlineData(0L)]
+    [InlineData(-1L)]
+    public async Task InvalidMoreLikeSeedIsNeverExecuted(long seed)
     {
         var spy = new Spy();
         var result = await new CandidateSearch(spy).SearchAsync(new MoreLikeCandidateRequest(seed, 1), s_context, default);
-        Assert.Equal(kind, Assert.IsType<CandidateResult.Failure>(result).Kind);
-        Assert.Null(spy.Request);
+        Assert.Equal(CandidateFailure.InvalidRequest, Assert.IsType<CandidateResult.Failure>(result).Kind);
+        Assert.Null(spy.Similar);
+    }
+
+    [Theory]
+    [InlineData(1L)]
+    [InlineData(long.MaxValue)]
+    public async Task MoreLikeIsDelegatedWithItsContext(long seed)
+    {
+        CandidateResult expected = new CandidateResult.Success(new CandidatePage([], null));
+        var spy = new Spy { OnExecute = _ => Task.FromResult(expected) };
+        var request = new MoreLikeCandidateRequest(seed, 1);
+        Assert.Same(expected, await new CandidateSearch(spy).SearchAsync(request, s_context, default));
+        Assert.Same(request, spy.Similar);
+        Assert.Equal(s_context, spy.Context);
     }
 
     [Fact]

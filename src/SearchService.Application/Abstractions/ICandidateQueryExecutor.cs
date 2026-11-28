@@ -14,6 +14,8 @@ internal interface ICandidateQueryExecutor
         CancellationToken cancellationToken);
     Task<CandidateResult> ExecuteAsync(TextCandidateRequest request, AdvancedQuery query, CandidateExecutionContext context,
         CancellationToken cancellationToken);
+    Task<CandidateResult> ExecuteAsync(MoreLikeCandidateRequest request, CandidateExecutionContext context,
+        CancellationToken cancellationToken);
 }
 
 internal interface ICandidateContinuation

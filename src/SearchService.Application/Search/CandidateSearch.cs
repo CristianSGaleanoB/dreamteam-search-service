@@ -20,28 +20,33 @@ internal sealed class CandidateSearch(ICandidateQueryExecutor executor)
         {
             return new CandidateResult.Failure(failure);
         }
-        if (request is TextCandidateRequest { Mode: SearchMode.Advanced } advanced)
+        CandidateResult result;
+        switch (request)
         {
-            var parsed = AdvancedParser.Parse(advanced.QueryText, context.Temporal, cancellationToken);
-            if (parsed is ParseResult.Invalid invalid)
-            {
-                return new CandidateResult.Failure(CandidateFailure.QueryValidation) { QueryIssues = invalid.Issues };
-            }
-            if (parsed is not ParseResult.Valid valid)
-            {
+            case MoreLikeCandidateRequest similar:
+                result = await executor.ExecuteAsync(similar, context, cancellationToken);
+                break;
+            case TextCandidateRequest { Mode: SearchMode.Advanced } advanced:
+                var (query, invalid) = ParseAdvanced(advanced.QueryText, context.Temporal, cancellationToken);
+                if (invalid is not null) { return invalid; }
+                result = await executor.ExecuteAsync(advanced, query!, context, cancellationToken);
+                break;
+            case TextCandidateRequest text:
+                result = await executor.ExecuteAsync(text, SimpleQueryCompiler.Compile(text), context, cancellationToken);
+                break;
+            default:
                 return new CandidateResult.Failure(CandidateFailure.CapabilityUnavailable);
-            }
-            var advancedResult = await executor.ExecuteAsync(advanced, valid.Query, context, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            return advancedResult;
         }
-        if (request is not TextCandidateRequest { Mode: SearchMode.Text or SearchMode.Title } text)
-        {
-            return new CandidateResult.Failure(CandidateFailure.CapabilityUnavailable);
-        }
-
-        var result = await executor.ExecuteAsync(text, SimpleQueryCompiler.Compile(text), context, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return result;
     }
+
+    internal static (AdvancedQuery? Query, CandidateResult.Failure? Failure) ParseAdvanced(string queryText,
+        TemporalContext? temporal, CancellationToken cancellationToken) =>
+        AdvancedParser.Parse(queryText, temporal, cancellationToken) switch
+        {
+            ParseResult.Valid valid => (valid.Query, null),
+            ParseResult.Invalid invalid => (null, new(CandidateFailure.QueryValidation) { QueryIssues = invalid.Issues }),
+            _ => (null, new(CandidateFailure.CapabilityUnavailable)),
+        };
 }

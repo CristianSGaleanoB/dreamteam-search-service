@@ -4,7 +4,8 @@
   "suggestions": [
     {
       "term": "invoice",
-      "termToken": "opaque-term"
+      "termToken": "opaque-term",
+      "documentCount": 3
     }
   ],
   "hasMore": false,

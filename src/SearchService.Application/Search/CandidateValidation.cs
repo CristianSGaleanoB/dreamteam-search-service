@@ -55,7 +55,7 @@ public static class CandidateValidation
         return issues.AsReadOnly();
     }
 
-    internal static bool ValidText(string? value, bool allowEmpty)
+    internal static bool ValidText(string? value, bool allowEmpty, int maximumLength = 4096)
     {
         if (value is null || (!allowEmpty && value.Length == 0))
         {
@@ -66,7 +66,7 @@ public static class CandidateValidation
         int count = 0;
         while (!remaining.IsEmpty)
         {
-            if (++count > 4096 || Rune.DecodeFromUtf16(remaining, out _, out int consumed) != OperationStatus.Done)
+            if (++count > maximumLength || Rune.DecodeFromUtf16(remaining, out _, out int consumed) != OperationStatus.Done)
             {
                 return false;
             }

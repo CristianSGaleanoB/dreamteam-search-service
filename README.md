@@ -2,7 +2,7 @@
 
 Search Service is the foundation for the document search microservice in the **Dream Team Software Development 6 Capstone**. The project incrementally extracts search capabilities from [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) into an independently deployable **ASP.NET Core (.NET 10)** service. Elasticsearch is the default search engine; OpenSearch can be selected through configuration.
 
-> **Current status:** US-032 provides configurable Elasticsearch/OpenSearch connectivity, a shared HTTP transport, startup configuration validation, and engine readiness checks. US-033 provides index preparation, mapping and analyzer validation, template-alias preflight checks, and controlled alias initialization. US-034 applies canonical UPSERT/DELETE indexing operations directly. US-035 implements the candidate HTTP operation, TEXT, TITLE and the agreed ADVANCED subset, seven canonical sorts on compatible generations, and PIT/cursor traversal. US-037 implements the opt-in Valkey consumer, durable retry/recovery, isolated fixture reconstruction, and Development-loopback-only fixture alias activation with explicit recovery. Disposable integration tests have passed against Elasticsearch 8.19.0 and OpenSearch 2.19.7. The endpoint fails closed unless trusted service identity is installed; US-049 supplies the authentication middleware. Paperless publication, authoritative reconstruction, concurrent-change reconciliation, production cutover and Paperless ACL integration remain separate work; final document authorization belongs to Paperless.
+> **Current status:** US-032 provides configurable Elasticsearch/OpenSearch connectivity, a shared HTTP transport, startup configuration validation, and engine readiness checks. US-033 provides index preparation, mapping and analyzer validation, template-alias preflight checks, and controlled alias initialization. US-034 applies canonical UPSERT/DELETE indexing operations directly. US-035 implements the candidate HTTP operation, TEXT, TITLE and the agreed ADVANCED subset, seven canonical sorts on compatible generations, and PIT/cursor traversal. US-036 adds highlights, suggestions with supporting documents, and lexical MORE_LIKE. US-037 implements the opt-in Valkey consumer, durable retry/recovery, isolated fixture reconstruction, and Development-loopback-only fixture alias activation with explicit recovery. Disposable integration tests have passed against Elasticsearch 8.19.0 and OpenSearch 2.19.7. The endpoint fails closed unless trusted service identity is installed; US-049 supplies the authentication middleware. Paperless publication, authoritative reconstruction, concurrent-change reconciliation, production cutover and Paperless ACL integration remain separate work; final document authorization belongs to Paperless.
 
 The [US-024 Sort schema](docs/interfaces/search/search-api.v1.yaml) and US-035 require all seven sort fields in both directions. The executor supports `RELEVANCE` (default best first), `CREATED`, `NUM_NOTES`, `ARCHIVE_SERIAL_NUMBER`, `PAGE_COUNT`, `ADDED` and `MODIFIED`. Added and modified timestamps accept RFC 3339 offsets and up to six fractional digits; their UTC instants must be within years 0001–9999. Indexing rejects values outside this domain or with greater precision instead of rounding or truncating. The compatible v3 mapping stores exact signed UTC epoch microseconds in `added_epoch_micros` and `modified_epoch_micros`; v2 millisecond `date` values remain unchanged. Timestamp sorts fail closed with `CapabilityUnavailable` if the read mapping is not v3-compatible. Every order ends with the ascending numeric root ID for equal canonical values. Scores are provider-specific and are omitted from the response.
 
@@ -61,9 +61,85 @@ This provisions authentication only; it does not enable Search delegation or
 replace Paperless document authorization. Run the tool's local tests with
 `python -m unittest tools/test_search_iam_provision.py`.
 
-**Errors.** Every operation error includes `code`, a safe `message`, `retryable` and `correlationId`. The server generates a diagnostic UUID when the incoming correlation header is missing or invalid. The HTTP body budget is 128 KiB. Malformed JSON, incompatible request shapes, invalid modes, dates, numbers, excessive query length and invalid cursors return the US-024 400 codes. ADVANCED parser errors can include field-level `details`. A well-formed expression outside the translated subset or a blocked sort returns 400 `INVALID_QUERY`. Phrase, field-specific pattern and nested-metadata support depends on the configured mapping/analyzer; exact timestamp sorts and `added`/`modified` ADVANCED filters require a v3-compatible read generation. MORE_LIKE execution and missing operational capabilities return 503 `SERVICE_UNAVAILABLE` with `retryable:false`. A missing temporal context also makes date queries unavailable.
+**Errors.** Every operation error includes `code`, a safe `message`, `retryable` and `correlationId`. The server generates a diagnostic UUID when the incoming correlation header is missing or invalid. The HTTP body budget is 128 KiB. Malformed JSON, incompatible request shapes, invalid modes, dates, numbers, excessive query length and invalid cursors return the US-024 400 codes. ADVANCED parser errors can include field-level `details`. A well-formed expression outside the translated subset or a blocked sort returns 400 `INVALID_QUERY`. Phrase, field-specific pattern and nested-metadata support depends on the configured mapping/analyzer; exact timestamp sorts and `added`/`modified` ADVANCED filters require a v3-compatible read generation. Missing operational capabilities return 503 `SERVICE_UNAVAILABLE` with `retryable:false`. A missing temporal context also makes date queries unavailable.
 
 An unauthenticated service receives 401 and a forbidden service receives 403. An expired cursor returns 410. Overload, transient dependency failure and deadline expiry return 429, 503 and 504 respectively with advisory retryability. Unexpected failures return 500 `INTERNAL_ERROR`. See the [canonical codes and response schemas](docs/interfaces/search/search-api.v1.yaml). Each disposable provider test also sends a TITLE request through the real ASP.NET Core route using a test-installed trusted caller.
+
+## Highlights, suggestions and similar documents
+
+All operations use the same service identity, `X-Correlation-Id` header, deadline and error body as candidates, and follow the [canonical contract](docs/interfaces/search/search-api.v1.yaml). Every ID, fragment and term is an untrusted candidate: Paperless must check current permissions and content before showing it. Request and response examples are in [docs/interfaces/search/examples/](docs/interfaces/search/examples/).
+
+| Operation | Returns | Request errors |
+| --- | --- | --- |
+| `POST /api/v1/search/highlights` | For 1–100 requested roots, in request order, those that still match, with `content` and `notes` fragments. | 400 `INVALID_MODE`, `INVALID_QUERY`, `QUERY_TOO_LONG`, `INVALID_DATE`, `INVALID_NUMBER` |
+| `POST /api/v1/search/suggestions` | Words starting with `prefix` in the roots the `viewer` may see, most frequent first, from one snapshot. | 400 `INVALID_QUERY` (prefix, limit, shape), `INVALID_CURSOR` (tokens); 410 `CURSOR_EXPIRED` |
+| `POST /api/v1/search/suggestions/supporting-documents` | Every root visible to the session viewer that contains one suggested term in that snapshot, in ascending ID order. | Same as suggestions |
+| `POST /api/v1/search/candidates` with `mode: MORE_LIKE` | Lexically similar roots, best first, without the seed. | Candidate errors; 410 `CURSOR_EXPIRED` |
+
+Dependency failures return the candidate codes (429, 503, 504, 500).
+
+### Highlights
+
+Fragments are HTML-escaped text with matches in `<em>`, at most one fragment of about 150 characters per field. A matching root with nothing to mark has `"highlights": {}`; a root that is missing, deleted or no longer matches is omitted.
+
+| Mode | `content` marks | `notes` marks |
+| --- | --- | --- |
+| `TEXT` | Each whitespace-separated word (`+` and `-` separate words) | Nothing |
+| `TITLE` | Nothing | Nothing |
+| `ADVANCED` | Unfielded and `content:` words and phrases | Every word and phrase, whatever its field |
+
+Excluded (`NOT`) words are never marked. Only the first 1,000,000 characters of a field are analyzed for highlighting; later text still matches but is not marked. A fragment never carries a run of 500 or more characters without a space: it is cut there, keeping the first marked piece, so that its text stays contiguous in the document (Paperless checks this before showing it); a longer run of spaces becomes one space. When such a run makes the engine response exceed `SearchEngine__MaxResponseBytes`, the request is repeated over halves of the requested roots and the root responsible is returned with `"highlights": {}`.
+
+### Suggestions
+
+1. Send `prefix`, `limit` and `viewer`. Keep `sessionToken`, each `termToken` and `nextCursor`.
+2. While `hasMore` is true and more terms are needed, repeat `prefix`, `limit` and `viewer` with the latest `sessionToken` and `cursor`.
+3. For each term to verify, call supporting documents with `sessionToken`, `termToken` and `limit`; follow its `nextCursor`.
+
+```json
+{"prefix": "invo", "limit": 10, "viewer": {"userId": 7, "groupIds": [2]}}
+```
+
+```json
+{"sessionToken": "...", "expiresAt": "2030-01-01T12:05:00Z",
+ "suggestions": [{"term": "invoice", "termToken": "...", "documentCount": 3}],
+ "hasMore": false, "nextCursor": null}
+```
+
+**Viewer.** `viewer` is required and is exactly `{"unrestricted": true}` or `{"userId": 7, "groupIds": [2]}` (positive IDs, at most 1,000 groups, `groupIds` may be empty). Terms, `documentCount`, order and supporting documents come only from the roots that viewer may see: roots without an owner, owned by the user, or on which the user or one of the groups is a viewer. An unrestricted viewer sees every root. The viewer travels inside `sessionToken`, so supporting documents does not repeat it; a continuation with another viewer is `INVALID_CURSOR`. Suggestion session tokens are limited to 32,768 characters. Term tokens and cursors remain limited to 4,096. Large engine PIT identifiers can still exceed the session budget and return 503.
+
+**Permission fields.** The rule is read from three optional [SearchDocument](docs/interfaces/search/search-document.v1.schema.json) fields, sent together or not at all: `ownerId` (a user ID or null), `viewerUserIds` and `viewerGroupIds`. A root indexed without them has unknown visibility and never contributes to a restricted viewer. They are stored as `visibility_keys`, not as sent. A permission or grant change reaches suggestions only when the producer republishes the root with a higher revision (the same revision with other content is a conflict). Indexed permissions can lag, so Paperless still checks current permissions before showing a term.
+
+**Order and limits.** Terms are ordered by `documentCount` descending, then term ascending. A traversal ranks at most the 10,000 most frequent matching terms, and each page ranks again from the top. Counts are exact on single-shard generations, the default; on more shards the engine approximates them.
+
+**Session lifetime.** A session lasts 30 seconds from its first page and is not extended: finish both traversals before `expiresAt`, or start again. Tokens are encrypted with `CandidatePagination__Key` and bound to the service caller, session, request and engine configuration. Without the key these operations return 503.
+
+Words come from title, effective content, correspondent, document type and tags. They are lowercased and ASCII-folded, split on anything that is not a letter or digit, and limited to 128 UTF-8 bytes. The prefix is trimmed and folded the same way; one containing a space or punctuation matches nothing.
+
+**Index requirement.** Suggestions need the `autocomplete_word` and `visibility_keys` fields, written at indexing time into generations created by this version. An earlier generation, with or without words, stays valid for indexing, activation and every other query, but suggestions return 503 `SERVICE_UNAVAILABLE` (`retryable: false`) for every viewer. Nothing is backfilled: populate a new generation from authoritative events. Upgrade indexing consumers before producers send permission fields: an older consumer rejects them as invalid, and writes documents without keys into a new generation.
+
+**Engine limits.** Each session with results holds a point in time for up to 30 seconds after its last read (a candidate traversal: 120 seconds). OpenSearch allows 300 open PIT contexts by default (`search.max_open_pit_context`), shared with candidate search, so about 10 suggestion requests per second sustained can exhaust it. Debounce keystrokes on the client or raise the limit.
+
+### MORE_LIKE
+
+The engine picks up to 12 terms from the seed's title, effective content, correspondent, document type, storage path, original filename and tags (term and document frequency 1, any term may match). This is lexical similarity, not semantic or vector search. An unknown or deleted seed returns an empty page; Paperless must authorize the seed before calling.
+
+Continuation works like other candidate cursors, bound to the seed and limit. Because the engine reads seed terms live, any change to the seed between pages ends the traversal with 410 `CURSOR_EXPIRED`. The engine account also needs permission to read single documents and term vectors on the read alias.
+
+### Differences from legacy Paperless
+
+| Area | Legacy (Tantivy) | Search Service |
+| --- | --- | --- |
+| Highlight markup | `<b>` | `<em>`, as in the contract example |
+| Fragment selection | 150-character snippet | Engine's unified highlighter: sentence-aware, so text and length can differ |
+| Phrase markup | Per term | Elasticsearch may mark a phrase as one span; OpenSearch marks each word |
+| Note fragment | One snippet over all notes joined | Best fragment of the individual notes |
+| Large documents | Whole text analyzed | First 1,000,000 characters analyzed |
+| Suggestion order and limit | Document frequency, then alphabetical; public limit | Same order over indexed visibility; at most 10,000 ranked terms; Paperless verifies and applies the public limit |
+| Suggestion visibility | Filtered by indexed grants | Filtered by indexed grants for the given viewer; Paperless still checks supporting roots |
+| Suggestion words | Any length | Up to 128 UTF-8 bytes; words in scripts with combining marks may split differently, and Paperless then drops them |
+| Similarity terms | Taken from the whole stored document | Only the text fields listed above; not notes or custom fields |
+| Similarity ranking | Tantivy scoring; deleted-statistics panic returns nothing | Engine BM25; no scores returned |
 
 ## Search engine connection
 
@@ -213,6 +289,12 @@ unset US035_TEST_DISPOSABLE US035_TEST_ELASTICSEARCH US035_TEST_OPENSEARCH
 
 Wait for both engines to respond before running the tests and check the results for skipped tests. The suite covers TEXT, TITLE and representative ADVANCED boolean, phrase, metadata, CJK, timestamp and English stemming-pattern queries through the configured filtered read alias, including deletion, stale updates and restoration. It also traverses timestamp-filtered results with RELEVANCE/CREATED sorts, checks tombstone visibility, exercises snapshot eviction and verifies absolute ranks. Run `bash tools/verify-us035.sh` for a single Release build, focused and full tests, format and whitespace checks, counts and detailed local logs. With disposable verification enabled both provider tests must pass.
 
+`SearchEnhancementLiveTests` uses the same three variables. It covers highlights (including a document far larger than the default `SearchEngine:MaxResponseBytes`), suggestion and supporting-document traversal, each visibility rule for restricted viewers, MORE_LIKE, and generations without autocomplete words or visibility keys:
+
+```bash
+dotnet test SearchService.slnx -c Release --filter 'FullyQualifiedName~SearchEnhancementLiveTests'
+```
+
 ### Verify secure connectivity (PowerShell)
 
 Use an authorized test engine with Basic authentication enforced on `GET /`, a certificate valid for the endpoint hostname, and a chain already trusted by the test process. Use a dedicated test account permitted to read engine identity and to attempt one incorrect password. The development Compose profiles use plaintext HTTP. In a fresh PowerShell session, select the provider and supply the test credentials at the prompt:
@@ -244,7 +326,7 @@ The first test requires permission to listen on loopback. It serves an ephemeral
 
 The project follows a lightweight Clean Architecture approach with explicit dependencies:
 
-- **SearchService.Api:** ASP.NET Core HTTP entry point, contract serialization components, application startup, health checks, and dependency injection composition root. The candidate route validates US-024 JSON and maps application results to HTTP.
+- **SearchService.Api:** ASP.NET Core HTTP entry point, contract serialization components, application startup, health checks, and dependency injection composition root. The four query routes validate US-024 JSON and map application results to HTTP through one shared pipeline.
 - **SearchService.Application:** Canonical candidate request validation, candidate orchestration, provider-independent TEXT/TITLE query compilation, ADVANCED parsing and typed query models, and application abstractions.
 - **SearchService.Domain:** Domain responsibility boundary, independent of external frameworks.
 - **SearchService.Infrastructure:** Configurable Elasticsearch/OpenSearch connectivity, shared HTTP transport, engine readiness, US-033 index management, TEXT/TITLE and agreed-subset ADVANCED Query DSL translation, and an internal HTTP query adapter. The internal executor performs real-index candidate traversal. The opt-in Valkey indexing consumer, controlled fixture reconstruction, and Development-loopback-only fixture activation/recovery are implemented; Paperless publication, authoritative reconstruction, concurrent-change reconciliation, and production activation remain pending.
@@ -477,7 +559,7 @@ Keep new implementation aligned with the responsibility boundaries above. Add in
 
 - **US-034 — Core Search Indexing:** Canonical revision-aware UPSERT/DELETE operations are implemented and reused by US-037.
 - **US-035 — Search Query Functionality:** The agreed candidate-query subset is implemented and verified as summarized above. Optional fuzzy-enabled Paperless configurations using `ADVANCED_FUZZY_SEARCH_THRESHOLD` are explicitly out of scope; the default non-fuzzy behavior is the target. Compatibility evidence is representative, not exhaustive.
-- **US-036 — Additional Search Capabilities:** Highlights, autocomplete, and MORE_LIKE functionality.
+- **US-036 — Additional Search Capabilities:** Highlights, viewer-restricted autocomplete with supporting documents, and lexical MORE_LIKE are implemented in Search Service. Paperless/ACL consumption, permission and freshness checks, and parity tolerances remain open.
 - **US-037/US-047 — Asynchronous Projection and Indexing:** Search-side Valkey consumption/recovery, controlled fixture reconstruction, and fixture-only alias activation/recovery are implemented. Producer publication, authoritative Paperless reconstruction, concurrent-change reconciliation, and production activation remain separate work.
 - **US-038 — Paperless Search Integration:** ACL integration, candidate enrichment, authoritative permission filtering, and legacy-compatible public search behavior.
 - **US-039/US-040 — Validation and Cutover:** End-to-end compatibility, operational verification, and controlled legacy search retirement.

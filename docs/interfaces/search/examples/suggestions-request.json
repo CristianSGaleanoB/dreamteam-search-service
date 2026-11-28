@@ -1,4 +1,10 @@
 {
   "prefix": "invo",
-  "limit": 10
+  "limit": 10,
+  "viewer": {
+    "userId": 7,
+    "groupIds": [
+      2
+    ]
+  }
 }

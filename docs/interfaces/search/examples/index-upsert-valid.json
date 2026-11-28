@@ -46,6 +46,13 @@
     "numNotes": 2,
     "created": "2025-02-15",
     "modified": "2025-02-16T12:00:00Z",
-    "added": "2025-02-15T10:00:00Z"
+    "added": "2025-02-15T10:00:00Z",
+    "ownerId": 7,
+    "viewerUserIds": [
+      8
+    ],
+    "viewerGroupIds": [
+      2
+    ]
   }
 }

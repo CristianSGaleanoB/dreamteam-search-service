@@ -9,7 +9,8 @@ using SearchService.Infrastructure.SearchEngine;
 namespace SearchService.Infrastructure.SearchIndex;
 
 public sealed class SearchIndexException(string message) : Exception(message);
-internal sealed record SearchWriteTarget(string Index, bool SupportsTimestampSort);
+internal sealed record SearchWriteTarget(string Index, bool SupportsTimestampSort, bool SupportsAutocomplete,
+    bool SupportsVisibility);
 public sealed record SearchGenerationIdentity(string Name, string Uuid, bool SupportsTimestampSort);
 public enum GenerationSwitchObservation { Original, Replacement, Unexpected }
 
@@ -94,7 +95,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
                 throw new SearchIndexException("Search generation identity is unavailable.");
             }
 
-            var version = await ValidateExistingAsync(response, index, cancellationToken);
+            var (version, _, _) = await ValidateExistingAsync(response, index, cancellationToken);
             return new(index, uuid, version == SearchIndexDefinition.Version);
         }
         catch (JsonException)
@@ -337,8 +338,8 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         {
             throw new SearchIndexInspectionException(current.StatusCode);
         }
-        var version = await ValidateExistingAsync(current, index, cancellationToken);
-        return new SearchWriteTarget(index, version == SearchIndexDefinition.Version);
+        var (version, autocomplete, visibility) = await ValidateExistingAsync(current, index, cancellationToken);
+        return new SearchWriteTarget(index, version == SearchIndexDefinition.Version, autocomplete, visibility);
     }
 
     internal async Task<SearchWriteTarget> ValidateReadTargetAsync(string alias, CancellationToken cancellationToken)
@@ -373,8 +374,8 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
             throw new SearchIndexInspectionException(current.StatusCode);
         }
 
-        var version = await ValidateExistingAsync(current, index, cancellationToken);
-        return new SearchWriteTarget(index, version == SearchIndexDefinition.Version);
+        var (version, autocomplete, visibility) = await ValidateExistingAsync(current, index, cancellationToken);
+        return new SearchWriteTarget(index, version == SearchIndexDefinition.Version, autocomplete, visibility);
     }
 
     private async Task EnsureAsync(string index, string? readAlias, string? writeAlias, CancellationToken cancellationToken)
@@ -660,7 +661,8 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
         }
     }
 
-    private async Task<string> ValidateExistingAsync(HttpResponseMessage response, string index, CancellationToken cancellationToken)
+    private async Task<(string Version, bool Autocomplete, bool Visibility)> ValidateExistingAsync(HttpResponseMessage response,
+        string index, CancellationToken cancellationToken)
     {
         try
         {
@@ -673,6 +675,10 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
                 SearchIndexDefinition.Version => SearchIndexDefinition.Create(searchLanguage),
                 _ => null,
             };
+            bool autocomplete = version == SearchIndexDefinition.Version && SearchIndexDefinition.HasAutocomplete(existing?["mappings"]);
+            if (!autocomplete && version == SearchIndexDefinition.Version) { SearchIndexDefinition.RemoveAutocomplete(required!); }
+            bool visibility = version == SearchIndexDefinition.Version && SearchIndexDefinition.HasVisibility(existing?["mappings"]);
+            if (!visibility && version == SearchIndexDefinition.Version) { SearchIndexDefinition.RemoveVisibility(required!); }
             var blocks = existing?["settings"]?["index"]?["blocks"];
             if (new[] { "read", "write", "read_only", "read_only_allow_delete", "metadata" }.Any(name =>
                 string.Equals(blocks?[name]?.ToString(), "true", StringComparison.OrdinalIgnoreCase)))
@@ -691,7 +697,7 @@ public sealed partial class ElasticsearchIndexManager(ISearchEngineTransport tra
             {
                 throw new SearchIndexException("Existing search index has incompatible mappings.");
             }
-            return version!;
+            return (version!, autocomplete, visibility);
         }
         catch (JsonException)
         {

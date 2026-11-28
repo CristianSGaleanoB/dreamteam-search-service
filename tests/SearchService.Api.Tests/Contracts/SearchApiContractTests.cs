@@ -86,9 +86,51 @@ public class SearchApiContractTests
     public void SuggestionContinuation_RequiresBothSessionAndCursor()
     {
         var schema = ContractTestData.ApiSchema("SuggestTermsRequest");
-        Assert.False(ContractTestData.Evaluate(schema, JsonSerializer.SerializeToElement(new { prefix = "in", limit = 1, cursor = "cursor" })).IsValid);
-        Assert.False(ContractTestData.Evaluate(schema, JsonSerializer.SerializeToElement(new { prefix = "in", limit = 1, sessionToken = "session" })).IsValid);
-        Assert.True(ContractTestData.Evaluate(schema, JsonSerializer.SerializeToElement(new { prefix = "in", limit = 1, sessionToken = "session", cursor = "cursor" })).IsValid);
+        var viewer = new { unrestricted = true };
+        Assert.False(ContractTestData.Evaluate(schema, JsonSerializer.SerializeToElement(new { prefix = "in", limit = 1, viewer, cursor = "cursor" })).IsValid);
+        Assert.False(ContractTestData.Evaluate(schema, JsonSerializer.SerializeToElement(new { prefix = "in", limit = 1, viewer, sessionToken = "session" })).IsValid);
+        Assert.True(ContractTestData.Evaluate(schema, JsonSerializer.SerializeToElement(new { prefix = "in", limit = 1, viewer, sessionToken = "session", cursor = "cursor" })).IsValid);
+    }
+
+    [Theory]
+    [InlineData("""{"unrestricted":true}""", true)]
+    [InlineData("""{"userId":1,"groupIds":[]}""", true)]
+    [InlineData("""{"userId":1,"groupIds":[2,3]}""", true)]
+    [InlineData("""{"unrestricted":false}""", false)]
+    [InlineData("""{"unrestricted":true,"userId":1,"groupIds":[]}""", false)]
+    [InlineData("""{"userId":1}""", false)]
+    [InlineData("""{"userId":0,"groupIds":[]}""", false)]
+    [InlineData("""{"userId":1,"groupIds":[0]}""", false)]
+    [InlineData("{}", false)]
+    [InlineData(null, false)]
+    public void SuggestionViewer_IsRequiredAndExactlyOneForm(string? viewer, bool valid)
+    {
+        var request = new JsonObject { ["prefix"] = "in", ["limit"] = 1 };
+        if (viewer is not null) { request["viewer"] = JsonNode.Parse(viewer); }
+        Assert.Equal(valid, ContractTestData.Evaluate(ContractTestData.ApiSchema("SuggestTermsRequest"),
+            JsonSerializer.SerializeToElement(request)).IsValid);
+    }
+
+    [Theory]
+    [InlineData(1000, true)]
+    [InlineData(1001, false)]
+    public void SuggestionViewer_AcceptsAtMostOneThousandGroups(int groups, bool valid)
+    {
+        var request = new { prefix = "in", limit = 1, viewer = new { userId = 1, groupIds = Enumerable.Range(1, groups) } };
+        Assert.Equal(valid, ContractTestData.Evaluate(ContractTestData.ApiSchema("SuggestTermsRequest"),
+            JsonSerializer.SerializeToElement(request)).IsValid);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public void TermSuggestion_RequiresAPositiveDocumentCount(int? count, bool valid)
+    {
+        var term = new JsonObject { ["term"] = "invoice", ["termToken"] = "token" };
+        if (count is not null) { term["documentCount"] = count; }
+        Assert.Equal(valid, ContractTestData.Evaluate(ContractTestData.ApiSchema("TermSuggestion"),
+            JsonSerializer.SerializeToElement(term)).IsValid);
     }
 
     [Theory]

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using SearchService.Application.Indexing;
+using SearchService.Application.Search;
 using SearchService.Infrastructure.SearchEngine;
 
 namespace SearchService.Infrastructure.SearchIndex;
@@ -69,7 +70,7 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
                 }
                 else { return Classify(current.StatusCode); }
 
-                var body = BuildProjection(item, generation.SupportsTimestampSort);
+                var body = BuildProjection(item, generation);
                 if (await _indexManager.ValidateWriteTargetAsync(_writeAlias, cancellationToken) != generation)
                 {
                     return IndexingOutcome.IncompatibleDestination;
@@ -102,7 +103,8 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
         }
     }
 
-    internal static JsonObject BuildProjection(ValidatedIndexingEvent item, bool supportsTimestampSort)
+    /// <summary>The stored form of one operation for a generation; reconstruction compares against it.</summary>
+    internal static JsonObject BuildProjection(ValidatedIndexingEvent item, SearchWriteTarget generation)
     {
         var body = item.Operation == IndexingOperation.Upsert
             ? JsonNode.Parse(item.Envelope.GetProperty("payload").GetRawText())!.AsObject()
@@ -112,15 +114,36 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
         body["search_deleted"] = item.Operation == IndexingOperation.Delete;
         body["search_event_id"] = item.EventId.ToString();
         body["search_event_hash"] = EventHash(item.Envelope);
-        if (item.Operation == IndexingOperation.Upsert && supportsTimestampSort)
+        // Permission fields are never stored as sent: earlier generations do not map them.
+        foreach (var name in VisibilityKeys.SourceFields) { body.Remove(name); }
+        if (item.Operation == IndexingOperation.Upsert && generation.SupportsTimestampSort)
         {
             body["added_epoch_micros"] = item.AddedEpochMicroseconds
                 ?? throw new InvalidOperationException("Validated added timestamp is missing.");
             body["modified_epoch_micros"] = item.ModifiedEpochMicroseconds
                 ?? throw new InvalidOperationException("Validated modified timestamp is missing.");
         }
+        if (item.Operation == IndexingOperation.Upsert && generation.SupportsAutocomplete)
+        {
+            var words = AutocompleteWords.Extract(AutocompleteSources(item.Envelope.GetProperty("payload")));
+            body[SearchIndexDefinition.AutocompleteField] = Keywords(words);
+        }
+        if (item.Operation == IndexingOperation.Upsert && generation.SupportsVisibility
+            && VisibilityKeys.ForDocument(item.Envelope.GetProperty("payload")) is { } keys)
+        {
+            body[SearchIndexDefinition.VisibilityField] = Keywords(keys);
+        }
         return body;
     }
+
+    private static JsonArray Keywords(IEnumerable<string> values) =>
+        new([.. values.Select(value => (JsonNode?)JsonValue.Create(value))]);
+
+    // The text legacy autocomplete read: not notes, custom fields, storage path or filename.
+    private static IEnumerable<string?> AutocompleteSources(JsonElement payload) =>
+        new[] { "title", "effectiveContent", "correspondent", "documentType" }
+            .Select(name => payload.GetProperty(name).GetString())
+            .Concat(payload.GetProperty("tags").EnumerateArray().Select(tag => tag.GetString()));
 
     private static IndexingOutcome Classify(HttpStatusCode status) => (int)status is 408 or 429 or >= 500
         ? IndexingOutcome.RetryableFailure : IndexingOutcome.TerminalFailure;
