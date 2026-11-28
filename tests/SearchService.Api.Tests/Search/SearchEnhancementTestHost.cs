@@ -110,7 +110,7 @@ internal static class SearchEnhancementTestHost
             timed_out = false,
             _shards = new { total = 1, successful = 1, failed = 0 },
             hits = new { hits = Array.Empty<object>() },
-            aggregations = new { terms = new { buckets = buckets.Select(bucket => new { key = bucket.Term, doc_count = bucket.Count }) } },
+            aggregations = new { terms = new { doc_count_error_upper_bound = 0, sum_other_doc_count = 0, buckets = buckets.Select(bucket => new { key = bucket.Term, doc_count = bucket.Count }) } },
         });
 
         internal static string Roots(params long[] ids) => Response(new

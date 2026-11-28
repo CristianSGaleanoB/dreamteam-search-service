@@ -49,6 +49,70 @@ public class SearchEnhancementLiveTests
     public Task OpenSearch_never_suggests_from_a_generation_without_visibility_keys() =>
         VerifyEarlierGenerationAsync("US035_TEST_OPENSEARCH", "OpenSearch", SearchIndexDefinition.RemoveVisibility);
 
+    [EngineFact("US035_TEST_ELASTICSEARCH")]
+    public Task Elasticsearch_certifies_ranking_boundaries() =>
+        VerifyRankingAsync("US035_TEST_ELASTICSEARCH", "Elasticsearch");
+
+    [EngineFact("US035_TEST_OPENSEARCH")]
+    public Task OpenSearch_certifies_ranking_boundaries() =>
+        VerifyRankingAsync("US035_TEST_OPENSEARCH", "OpenSearch");
+
+    private static async Task VerifyRankingAsync(string variable, string provider)
+    {
+        foreach (int shards in new[] { 1, 2 })
+        {
+            await using var engine = await Fixture.CreateAsync(variable, provider);
+            var definition = SearchIndexDefinition.Create("English");
+            definition["settings"]!["number_of_shards"] = shards;
+            using var created = await engine.Client.PutAsync($"/{engine.Index}",
+                new StringContent(definition.ToJsonString(), Encoding.UTF8, "application/json"));
+            created.EnsureSuccessStatusCode();
+            await engine.Manager.InitializeAsync(engine.Index, engine.Read, engine.Write, CancellationToken.None);
+            using var host = LiveHost(engine, provider);
+            using var client = host.CreateClient();
+            var request = new JsonObject { ["prefix"] = "zz", ["limit"] = 1000, ["viewer"] = new JsonObject { ["unrestricted"] = true } };
+            if (shards == 2)
+            {
+                await ErrorAsync(client, Suggestions, request, 503, "SERVICE_UNAVAILABLE");
+                continue;
+            }
+            string words = string.Join(" ", Enumerable.Range(0, 10000).Select(i => $"zz{i:D5}"));
+            await engine.UpsertAsync(41, "Document", words);
+            await engine.UpsertAsync(42, "Document", "zz00000");
+            await engine.RefreshAsync();
+            for (int extra = 0; extra <= 1; extra++)
+            {
+                if (extra != 0)
+                {
+                    await engine.UpsertAsync(43, "Document", "zz10000");
+                    await engine.RefreshAsync();
+                }
+                var query = request.DeepClone().AsObject();
+                for (int page = 0; page < 10; page++)
+                {
+                    if (extra == 1 && page == 9)
+                    {
+                        await ErrorAsync(client, Suggestions, query, 503, "SERVICE_UNAVAILABLE");
+                        break;
+                    }
+                    var (status, result) = await PostAsync(client, Suggestions, query);
+                    Assert.Equal(HttpStatusCode.OK, status);
+                    var items = result["suggestions"]!.AsArray();
+                    Assert.Equal(1000, items.Count);
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        int ordinal = page * 1000 + i;
+                        Assert.Equal($"zz{ordinal:D5}", (string?)items[i]!["term"]);
+                        Assert.Equal(ordinal == 0 ? 2L : 1L, (long?)items[i]!["documentCount"]);
+                    }
+                    Assert.Equal(page < 9, (bool?)result["hasMore"]);
+                    query["cursor"] = (string?)result["nextCursor"];
+                    query["sessionToken"] = (string?)result["sessionToken"];
+                }
+            }
+        }
+    }
+
     private static object Unrestricted => new { unrestricted = true };
 
     private static object Viewer(long userId, params long[] groupIds) => new { userId, groupIds };

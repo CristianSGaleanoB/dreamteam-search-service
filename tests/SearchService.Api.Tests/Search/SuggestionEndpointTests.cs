@@ -7,6 +7,86 @@ namespace SearchService.Api.Tests.Search;
 
 public class SuggestionEndpointTests
 {
+    [Theory]
+    [InlineData("Elasticsearch")]
+    [InlineData("OpenSearch")]
+    public async Task ApproximateOrMultishardRankingFailsClosed(string provider)
+    {
+        foreach (var (shards, error) in new[] { (1, 1), (2, 0) })
+        {
+            var engine = new Engine
+            {
+                Search = _ =>
+                {
+                    var response = JsonNode.Parse(Engine.Counted(("invoice", 1)))!;
+                    response["_shards"]!["total"] = shards;
+                    response["_shards"]!["successful"] = shards;
+                    response["aggregations"]!["terms"]!["doc_count_error_upper_bound"] = error;
+                    return response.ToJsonString();
+                },
+            };
+            using var host = Host(engine, Caller, provider);
+            using var client = host.CreateClient();
+            await ErrorAsync(client, Suggestions, Request("in", 2), 503, "SERVICE_UNAVAILABLE");
+        }
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("negative")]
+    [InlineData("order")]
+    [InlineData("duplicate")]
+    [InlineData("type")]
+    public async Task InvalidRankingEvidenceCannotProduceAPage(string defect)
+    {
+        var engine = new Engine
+        {
+            Search = _ =>
+            {
+                var response = JsonNode.Parse(Engine.Terms("invoice", "inward"))!;
+                var terms = response["aggregations"]!["terms"]!.AsObject();
+                switch (defect)
+                {
+                    case "missing": terms.Remove("doc_count_error_upper_bound"); break;
+                    case "negative": terms["sum_other_doc_count"] = -1; break;
+                    case "order": terms["buckets"]![1]!["doc_count"] = 2; break;
+                    case "duplicate": terms["buckets"]![1]!["key"] = "invoice"; break;
+                    case "type": terms["sum_other_doc_count"] = "zero"; break;
+                }
+                return response.ToJsonString();
+            },
+        };
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await PostAsync(client, Suggestions, Request("in", 2))).Status);
+    }
+
+    [Theory]
+    [InlineData("rotation", 503)]
+    [InlineData("partial", 500)]
+    [InlineData("timeout", 504)]
+    public async Task NeitherContinuationAcceptsIncompleteSnapshot(string defect, int status)
+    {
+        var engine = Paged();
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+        var page = await SuggestAsync(client, Request("in", 2));
+        engine.Search = body =>
+        {
+            var response = JsonNode.Parse(body["aggs"] is null ? Engine.Roots(1) : Engine.Terms("invoice"))!;
+            switch (defect)
+            {
+                case "rotation": response["pit_id"] = "rotated"; break;
+                case "partial": response["_shards"]!["successful"] = 0; response["_shards"]!["failed"] = 1; break;
+                case "timeout": response["timed_out"] = true; break;
+            }
+            return response.ToJsonString();
+        };
+        var support = new { sessionToken = (string?)page["sessionToken"], termToken = TermToken(page), limit = 100 };
+        Assert.Equal(status, (int)(await PostAsync(client, Support, support)).Status);
+        Assert.Equal(status, (int)(await PostAsync(client, Suggestions, Continuation(page, "in"))).Status);
+    }
+
     private static readonly object s_unrestricted = new { unrestricted = true };
 
     private static object Restricted(long userId, params long[] groupIds) => new { userId, groupIds };
@@ -41,7 +121,8 @@ public class SuggestionEndpointTests
     // The engine orders by document count descending, then term.
     private static Engine Paged() => new()
     {
-        Search = _ => Engine.Counted(("invoices", 5), ("invoice", 2), ("inward", 2)),
+        Search = body => Engine.Counted([.. new (string, long)[] { ("invoices", 5), ("invoice", 2), ("inward", 2) }
+            .Take(body["aggs"]!["terms"]!["terms"]!["size"]!.GetValue<int>())]),
     };
 
     [Theory]
@@ -106,6 +187,26 @@ public class SuggestionEndpointTests
         Assert.Equal(10, pages);
         Assert.Equal("in09999", Terms(page)[^1]);
         Assert.Equal(10_000, engine.Searches.Last()["aggs"]!["terms"]!["terms"]!["size"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task MoreThanTenThousandTermsFailsInsteadOfClaimingExhaustion()
+    {
+        var engine = new Engine
+        {
+            Search = body =>
+            {
+                int size = body["aggs"]!["terms"]!["terms"]!["size"]!.GetValue<int>();
+                var response = JsonNode.Parse(Engine.Terms([.. Enumerable.Range(0, size).Select(index => $"in{index:D5}")]))!;
+                response["aggregations"]!["terms"]!["sum_other_doc_count"] = 1;
+                return response.ToJsonString();
+            },
+        };
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+        var page = await SuggestAsync(client, Request("in", 1000));
+        for (int i = 1; i < 9; i++) { page = await SuggestAsync(client, Continuation(page, "in", 1000)); }
+        await ErrorAsync(client, Suggestions, Continuation(page, "in", 1000), 503, "SERVICE_UNAVAILABLE");
     }
 
     [Theory]

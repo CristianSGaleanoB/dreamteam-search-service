@@ -168,22 +168,35 @@ paths:
     post:
       operationId: SuggestTerms
       summary: Rank candidate autocomplete terms for one viewer
-      description: 'Return prefix-matching terms from a stable search snapshot of the roots the viewer may see,
-        ordered by documentCount descending and then by term ascending. Terms, counts and order come only from
-        those roots. A restricted viewer sees a root that has no owner, or that the user owns, or on which the
-        user or one of the groups is a viewer, as recorded in the indexed permission fields; a root indexed
-        without them is unknown and never contributes. An unrestricted viewer sees every root. An index generation
-        without these fields answers 503 SERVICE_UNAVAILABLE. The first request omits sessionToken and cursor;
-        continuation repeats prefix, limit and viewer with both tokens, and a different viewer is INVALID_CURSOR
-        (group order and repetitions do not matter). Response sessionToken and termToken are opaque, caller- and
-        viewer-bound and valid until expiresAt, 30 seconds after the first page; expiry returns 410. A traversal
-        ranks at most the 10000 most frequent matching terms. Counts are exact on single-shard generations.
+      description: >-
+        Return prefix-matching terms from a stable search snapshot of the roots the viewer may see, ordered by
+        documentCount descending and then by term ascending. Terms, counts and order come only from those roots.
+
+        A restricted viewer sees a root that has no owner, or that the user owns, or on which the user or one of
+        the groups is a viewer, as recorded in the indexed permission fields; a root indexed without them is
+        unknown and never contributes. An unrestricted viewer sees every root. An index generation without these
+        fields answers 503 SERVICE_UNAVAILABLE.
+
+        The first request omits sessionToken and cursor; continuation repeats prefix, limit and viewer with both
+        tokens, and a different viewer is INVALID_CURSOR (group order and repetitions do not matter). Response
+        sessionToken and termToken are opaque, caller- and viewer-bound and valid until expiresAt, 30 seconds
+        after the first page; expiry returns 410. A traversal ranks at most the 10000 most frequent matching
+        terms. Successful pages require one participating primary shard and exact aggregation metadata. A
+        rotated PIT identifier fails closed as an MVP availability limitation. If the cap prevents continuation,
+        or the engine cannot establish exact results, the operation fails with SERVICE_UNAVAILABLE rather than
+        claiming exhaustion.
+
         Indexed permissions can be stale, so this narrowing is not authorization. Internal terms and counts must
-        never be sent to end users before current Paperless authorization. A term is only a candidate: Paperless
-        must verify both current visibility and that the term remains present in at least one currently
-        authoritative searchable field of a supporting root before returning it. If any deadline, request or
-        result budget prevents that verification, fail closed with an explicit error; do not return an
-        unverified term.'
+        never be sent to end users before current Paperless authorization.
+
+        A term is only a candidate. Paperless must derive authorized document frequency by counting distinct
+        indexed supporting roots that remain currently visible and contain the term in their authoritative
+        searchable fields. Paperless ranks by authorized frequency descending and then by term ascending before
+        applying the public limit. Exact indexed counts may serve only as upper bounds for correctness-preserving
+        early termination. Paperless revalidates the examined supports and authorization context before
+        returning results. Candidate availability remains eventually consistent. If the required ranking cannot
+        be established within the agreed operational budgets, return an explicit failure rather than an
+        incomplete successful response.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       requestBody:
