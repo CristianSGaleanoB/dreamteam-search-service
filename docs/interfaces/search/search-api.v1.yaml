@@ -770,7 +770,7 @@ components:
         sessionToken:
           type: string
           minLength: 1
-          maxLength: 4096
+          maxLength: 32768
           description: Opaque token bound to the original request, principal and stable search snapshot; expires.
         cursor:
           type: string
@@ -814,7 +814,7 @@ components:
         sessionToken:
           type: string
           minLength: 1
-          maxLength: 4096
+          maxLength: 32768
           description: Opaque token bound to the original request, principal and stable search snapshot; expires.
         expiresAt:
           type: string
@@ -863,7 +863,7 @@ components:
         sessionToken:
           type: string
           minLength: 1
-          maxLength: 4096
+          maxLength: 32768
           description: Opaque token bound to the original request, principal and stable search snapshot; expires.
         termToken:
           type: string

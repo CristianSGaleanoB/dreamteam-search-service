@@ -14,7 +14,7 @@ internal sealed class SuggestionSearch(ISuggestionQueryExecutor executor)
         }
         // A continuation carries both tokens; a first request carries neither.
         if ((request.SessionToken is null) != (request.Cursor is null)
-            || request.SessionToken is not null && !(ValidToken(request.SessionToken) && ValidToken(request.Cursor!)))
+            || request.SessionToken is not null && !(ValidSessionToken(request.SessionToken) && ValidToken(request.Cursor!)))
         {
             return CandidateFailure.InvalidContinuation;
         }
@@ -26,13 +26,15 @@ internal sealed class SuggestionSearch(ISuggestionQueryExecutor executor)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (request.Limit is < 1 or > 1000) { return CandidateFailure.InvalidRequest; }
-        if (!ValidToken(request.SessionToken) || !ValidToken(request.TermToken)
+        if (!ValidSessionToken(request.SessionToken) || !ValidToken(request.TermToken)
             || request.Cursor is not null && !ValidToken(request.Cursor))
         {
             return CandidateFailure.InvalidContinuation;
         }
         return await executor.SupportingDocumentsAsync(request, context, cancellationToken);
     }
+
+    private static bool ValidSessionToken(string token) => CandidateValidation.ValidText(token, allowEmpty: false, maximumLength: 32768);
 
     private static bool ValidToken(string token) => CandidateValidation.ValidText(token, allowEmpty: false);
 }

@@ -47,7 +47,7 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
         TermCursor? position = null;
         if (request.SessionToken is not null)
         {
-            if (Open(request.SessionToken, Binding(SessionPurpose, context), out current) is { } invalidSession)
+            if (tokens.Open(request.SessionToken, Binding(SessionPurpose, context), clock.GetUtcNow(), out current, ProtectedTokens.SuggestionSessionMaximumLength) is { } invalidSession)
             {
                 return invalidSession;
             }
@@ -139,7 +139,7 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
         int? nextOffset, CandidateExecutionContext context)
     {
         if (terms.Count == 0) { current = current with { Pit = null }; }
-        var sessionToken = tokens.Seal(current, Binding(SessionPurpose, context));
+        var sessionToken = tokens.Seal(current, Binding(SessionPurpose, context), ProtectedTokens.SuggestionSessionMaximumLength);
         var suggestions = terms.Select(term => new TermSuggestion(term.Value,
             tokens.Seal(new Term(term.Value, current.Expires), Binding(TermPurpose, context, current.Id))!,
             term.Documents)).ToArray();
@@ -156,7 +156,7 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
         CandidateExecutionContext context, CancellationToken cancellationToken)
     {
         if (!tokens.Available) { return CandidateFailure.CapabilityUnavailable; }
-        if (Open<Session>(request.SessionToken, Binding(SessionPurpose, context), out var current) is { } invalidSession)
+        if (tokens.Open<Session>(request.SessionToken, Binding(SessionPurpose, context), clock.GetUtcNow(), out var current, ProtectedTokens.SuggestionSessionMaximumLength) is { } invalidSession)
         {
             return invalidSession;
         }

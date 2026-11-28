@@ -198,13 +198,48 @@ public class SuggestionEndpointTests
     }
 
     [Fact]
-    public async Task AViewerTooLargeForTheSessionTokenIsUnavailableRatherThanTruncated()
+    public async Task SparseViewerSurvivesEverySessionOperation()
     {
         var engine = LongSnapshotId();
+        engine.Search = _ => Engine.Terms("invoice", "invoices");
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+        var groups = Enumerable.Range(1, 1000).Select(i => (long)((ulong)long.MaxValue / 1000 * (ulong)i)).ToArray();
+        var viewer = Restricted(7, groups);
+        var first = await SuggestAsync(client, Request("in", 1, viewer));
+        Assert.InRange(first["sessionToken"]!.GetValue<string>().Length, 4097, 32768);
+        var second = await SuggestAsync(client, Continuation(first, "in", 1, viewer));
+        Assert.Equal(["invoices"], Terms(second));
+        engine.Search = body => body["search_after"] is null ? Engine.Roots(3, 7) : Engine.Roots(7);
+        var support = await OkAsync(client, Support, new { sessionToken = (string?)first["sessionToken"], termToken = TermToken(first), limit = 1 }, "SuggestionSupportResponse");
+        await OkAsync(client, Support, new { sessionToken = (string?)first["sessionToken"], termToken = TermToken(first), limit = 1, cursor = (string?)support["nextCursor"] }, "SuggestionSupportResponse");
+        foreach (var query in engine.Searches)
+        {
+            var filters = query["query"]!["bool"]!["filter"] ?? query["query"]!["bool"]!["must"]!["bool"]!["filter"];
+            var keys = filters![1]!["terms"]!["visibility_keys"]!.AsArray();
+            Assert.Equal(groups.Select(id => $"g:{id}"), keys.Skip(2).Select(key => key!.GetValue<string>()));
+        }
+    }
+
+    [Fact]
+    public async Task SessionLargerThanBudgetReleasesSnapshot()
+    {
+        var engine = Paged();
+        engine.Pit = new string('p', 25000);
         using var host = Host(engine, Caller);
         using var client = host.CreateClient();
         await ErrorAsync(client, Suggestions, Request("in", 1, Restricted(7, Groups(1000, 1_000_000_000))), 503, "SERVICE_UNAVAILABLE");
         Assert.Equal(1, engine.Closed);
+    }
+
+    [Fact]
+    public async Task OversizedSessionIsRejectedBeforeEngineIo()
+    {
+        var engine = Paged();
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+        await ErrorAsync(client, Support, new { sessionToken = new string('x', 32769), termToken = "t", limit = 1 }, 400, "INVALID_CURSOR");
+        Assert.Empty(engine.Requests);
     }
 
     [Fact]
