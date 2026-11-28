@@ -117,9 +117,34 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
                 ? SearchReadSession.Classify(failure.Kind, request.SessionToken is not null)
                 : CandidateFailure.InternalFailure;
         }
-        RankedTerm[] ranked = [.. document.Root.GetProperty("aggregations").GetProperty("terms").GetProperty("buckets")
+        // A single participating primary shard gives exact terms buckets. Other searches remain unrestricted.
+        // Reject missing or approximate metadata rather than using an unsafe ranking as an upper bound.
+        if (document.Root.GetProperty("_shards").GetProperty("total").GetInt32() != 1
+            || document.PitId is not null && document.PitId != current.Pit)
+        {
+            return CandidateFailure.CapabilityUnavailable;
+        }
+        var aggregation = document.Root.GetProperty("aggregations").GetProperty("terms");
+        if (!aggregation.TryGetProperty("doc_count_error_upper_bound", out var error)
+            || !error.TryGetInt64(out long errorBound) || errorBound != 0
+            || !aggregation.TryGetProperty("sum_other_doc_count", out var other)
+            || !other.TryGetInt64(out long omitted) || omitted < 0)
+        {
+            return CandidateFailure.CapabilityUnavailable;
+        }
+        RankedTerm[] ranked = [.. aggregation.GetProperty("buckets")
             .EnumerateArray()
             .Select(bucket => new RankedTerm(bucket.GetProperty("key").GetString()!, bucket.GetProperty("doc_count").GetInt64()))];
+        if (ranked.Length > Math.Min(end + 1, MaximumRankedTerms) || offset > 0 && ranked.Length <= offset
+            || ranked.Any(item => string.IsNullOrEmpty(item.Value) || !item.Value.StartsWith(word, StringComparison.Ordinal) || item.Documents <= 0)
+            || ranked.Select(item => item.Value).Distinct(StringComparer.Ordinal).Count() != ranked.Length
+            || ranked.Zip(ranked.Skip(1)).Any(pair => pair.First.Documents < pair.Second.Documents
+                || pair.First.Documents == pair.Second.Documents
+                    && Encoding.UTF8.GetBytes(pair.First.Value).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(pair.Second.Value)) >= 0)
+            || ranked.Length <= end && omitted > 0)
+        {
+            return CandidateFailure.CapabilityUnavailable;
+        }
         return Page(current with { Pit = document.PitId ?? current.Pit }, request, [.. ranked.Skip(offset).Take(request.Limit)],
             ranked.Length > end ? end : null, context);
     }
@@ -184,6 +209,10 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
                 return result is EngineQueryResult.Failure failure
                     ? SearchReadSession.Classify(failure.Kind, true)
                     : CandidateFailure.InternalFailure;
+            }
+            if (window.PitId is not null && window.PitId != current.Pit)
+            {
+                return CandidateFailure.CapabilityUnavailable;
             }
             var roots = new List<long>();
             long previous = position?.After[0].GetInt64() ?? 0;
