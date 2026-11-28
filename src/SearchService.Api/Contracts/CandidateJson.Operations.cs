@@ -28,9 +28,29 @@ public static partial class CandidateJson
     {
         using var document = Parse(utf8);
         var root = document.RootElement;
-        CheckObject(root, "prefix", "limit", "sessionToken", "cursor");
+        CheckObject(root, "prefix", "limit", "viewer", "sessionToken", "cursor");
         return new(Text(Required(root, "prefix"), "prefix"), (int)Integer(Required(root, "limit"), "limit", 1, 1000),
-            Optional(root, "sessionToken"), Optional(root, "cursor"));
+            ReadViewer(Required(root, "viewer")), Optional(root, "sessionToken"), Optional(root, "cursor"));
+    }
+
+    // Exactly one of {"unrestricted": true} or {"userId", "groupIds"}.
+    private static SuggestionViewer ReadViewer(JsonElement viewer)
+    {
+        if (viewer.ValueKind == JsonValueKind.Object && viewer.TryGetProperty("unrestricted", out var unrestricted))
+        {
+            CheckObject(viewer, "unrestricted");
+            return unrestricted.ValueKind == JsonValueKind.True
+                ? new SuggestionViewer.Unrestricted()
+                : throw FieldError("viewer", "Expected unrestricted to be true.");
+        }
+        CheckObject(viewer, "userId", "groupIds");
+        var groups = Required(viewer, "groupIds");
+        if (groups.ValueKind != JsonValueKind.Array || groups.GetArrayLength() > SuggestionViewer.MaximumGroups)
+        {
+            throw FieldError("viewer.groupIds", "Expected at most 1000 group identifiers.");
+        }
+        return new SuggestionViewer.Restricted(Integer(Required(viewer, "userId"), "viewer.userId", 1),
+            [.. groups.EnumerateArray().Select(id => Integer(id, "viewer.groupIds", 1))]);
     }
 
     internal static SupportingDocumentsRequest ReadSupportRequest(ReadOnlyMemory<byte> utf8)
@@ -60,7 +80,12 @@ public static partial class CandidateJson
         ["sessionToken"] = page.SessionToken,
         ["expiresAt"] = page.ExpiresAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
         ["suggestions"] = new JsonArray([.. page.Suggestions.Select(item =>
-            (JsonNode?)new JsonObject { ["term"] = item.Term, ["termToken"] = item.TermToken })]),
+            (JsonNode?)new JsonObject
+            {
+                ["term"] = item.Term,
+                ["termToken"] = item.TermToken,
+                ["documentCount"] = item.DocumentCount,
+            })]),
         ["hasMore"] = page.NextCursor is not null,
         ["nextCursor"] = page.NextCursor,
     });

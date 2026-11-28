@@ -440,6 +440,8 @@ public class CandidateQueryExecutorTests
         var middle = await Page(resume);
         var body = JsonNode.Parse(transport.Body)!;
         Assert.Equal("second", (string?)body["pit"]!["id"]);
+        // Only autocomplete shortens its snapshots; candidate snapshots keep their lifetime.
+        Assert.Equal("120s", (string?)body["pit"]!["keep_alive"]);
         Assert.Equal("[1,2,7]", body["search_after"]!.ToJsonString());
         Assert.Equal(true, (bool?)body["query"]!["bool"]!["must_not"]!["term"]!["search_deleted"]);
         Assert.Equal(2, Assert.Single(middle.Hits).CandidateRank);

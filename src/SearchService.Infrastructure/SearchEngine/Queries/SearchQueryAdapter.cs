@@ -25,7 +25,9 @@ internal abstract record EngineQueryResult
     internal sealed record Failure(EngineQueryFailure Kind, string? PitId = null) : EngineQueryResult;
 }
 
-internal sealed class SearchQueryAdapter(ISearchEngineTransport transport, Guid? correlationId = null)
+/// <param name="keepAliveSeconds">How long each read keeps its point in time open.</param>
+internal sealed class SearchQueryAdapter(ISearchEngineTransport transport, Guid? correlationId = null,
+    int keepAliveSeconds = SearchSnapshot.LifetimeSeconds)
 {
     internal Task<EngineQueryResult> SearchAsync(string target, AdvancedTranslation translation, int size, CancellationToken cancellation)
     {
@@ -96,7 +98,7 @@ internal sealed class SearchQueryAdapter(ISearchEngineTransport transport, Guid?
 
     private const string SnapshotPath = "_search?allow_partial_search_results=false";
 
-    private static JsonObject Pit(string id) => new() { ["id"] = id, ["keep_alive"] = SearchSnapshot.KeepAlive };
+    private JsonObject Pit(string id) => new() { ["id"] = id, ["keep_alive"] = SearchSnapshot.KeepAlive(keepAliveSeconds) };
 
     private static EngineQueryResult Raw(JsonElement root) => new EngineQueryResult.Document(root.Clone(),
         root.TryGetProperty("pit_id", out var pit) ? pit.GetString() : null);

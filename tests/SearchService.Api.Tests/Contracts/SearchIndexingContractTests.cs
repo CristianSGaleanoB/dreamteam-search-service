@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Json.Schema;
+using SearchService.Application.Indexing;
 
 namespace SearchService.Api.Tests.Contracts;
 
@@ -54,6 +55,47 @@ public class SearchIndexingContractTests
         document["effectiveContentVersionIndex"] = null;
         document["permissions"] = new JsonObject();
         Assert.False(ContractTestData.Evaluate(schema, JsonSerializer.SerializeToElement(document)).IsValid);
+    }
+
+    [Theory]
+    [InlineData("{}", true)]
+    [InlineData("""{"ownerId":null,"viewerUserIds":[],"viewerGroupIds":[]}""", true)]
+    [InlineData("""{"ownerId":7,"viewerUserIds":[8],"viewerGroupIds":[2]}""", true)]
+    [InlineData("""{"ownerId":7}""", false)]
+    [InlineData("""{"viewerUserIds":[]}""", false)]
+    [InlineData("""{"viewerGroupIds":[]}""", false)]
+    [InlineData("""{"ownerId":7,"viewerUserIds":[]}""", false)]
+    [InlineData("""{"ownerId":7,"viewerGroupIds":[]}""", false)]
+    [InlineData("""{"viewerUserIds":[],"viewerGroupIds":[]}""", false)]
+    [InlineData("""{"ownerId":0,"viewerUserIds":[],"viewerGroupIds":[]}""", false)]
+    [InlineData("""{"ownerId":"7","viewerUserIds":[],"viewerGroupIds":[]}""", false)]
+    [InlineData("""{"ownerId":7,"viewerUserIds":null,"viewerGroupIds":[]}""", false)]
+    [InlineData("""{"ownerId":7,"viewerUserIds":[0],"viewerGroupIds":[]}""", false)]
+    [InlineData("""{"ownerId":7,"viewerUserIds":[],"viewerGroupIds":[null]}""", false)]
+    [InlineData("""{"ownerId":7,"viewerUserIds":[],"viewerGroupIds":[1.5]}""", false)]
+    public void Projection_PermissionFields_ArePresentTogetherOrAbsent(string permissions, bool valid)
+    {
+        var upsert = JsonNode.Parse(ContractTestData.Example("index-upsert-valid").GetRawText())!.AsObject();
+        var payload = upsert["payload"]!.AsObject();
+        foreach (var name in new[] { "ownerId", "viewerUserIds", "viewerGroupIds" }) { payload.Remove(name); }
+        foreach (var (name, value) in JsonNode.Parse(permissions)!.AsObject()) { payload[name] = value?.DeepClone(); }
+        var envelope = JsonSerializer.SerializeToElement(upsert);
+
+        Assert.Equal(valid, ContractTestData.Evaluate(ContractTestData.IndexSchema("search-upsert"), envelope).IsValid);
+        // The consumer validates with the schemas embedded in the service.
+        Assert.Equal(valid, IndexingValidation.TryValidate(envelope, out _));
+    }
+
+    [Fact]
+    public void UpsertExample_CarriesThePermissionFields_AndRootExampleOmitsThem()
+    {
+        var payload = ContractTestData.Example("index-upsert-valid").GetProperty("payload");
+        var root = ContractTestData.Example("index-root-valid");
+        foreach (var name in new[] { "ownerId", "viewerUserIds", "viewerGroupIds" })
+        {
+            Assert.True(payload.TryGetProperty(name, out _), name);
+            Assert.False(root.TryGetProperty(name, out _), name);
+        }
     }
 
     [Theory]

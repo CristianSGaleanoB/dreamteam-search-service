@@ -3,11 +3,13 @@ using System.Text.Json;
 
 namespace SearchService.Infrastructure.SearchEngine.Queries;
 
-internal sealed class SearchSnapshot(ISearchEngineTransport transport, SearchProvider provider, Guid? correlationId = null)
+internal sealed class SearchSnapshot(ISearchEngineTransport transport, SearchProvider provider, Guid? correlationId = null,
+    int lifetimeSeconds = SearchSnapshot.LifetimeSeconds)
 {
     internal const int LifetimeSeconds = 120;
-    internal const string KeepAlive = "120s";
     private bool OpenSearch => provider == SearchProvider.OpenSearch;
+
+    internal static string KeepAlive(int seconds) => $"{seconds}s";
 
     internal static bool IsLiteralId(string? id) =>
         !string.IsNullOrWhiteSpace(id) && id != "_all" && id.IndexOfAny(['*', '?', ',']) < 0;
@@ -15,7 +17,7 @@ internal sealed class SearchSnapshot(ISearchEngineTransport transport, SearchPro
     internal async Task<string> OpenAsync(string alias, CancellationToken cancellation)
     {
         var path = OpenSearch ? "_search/point_in_time?allow_partial_pit_creation=false" : "_pit?allow_partial_search_results=false";
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"{Uri.EscapeDataString(alias)}/{path}&keep_alive={KeepAlive}");
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{Uri.EscapeDataString(alias)}/{path}&keep_alive={KeepAlive(lifetimeSeconds)}");
         AddCorrelationId(request);
         using var response = await transport.SendAsync(request, cancellation);
         response.EnsureSuccessStatusCode();

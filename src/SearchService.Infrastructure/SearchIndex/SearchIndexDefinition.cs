@@ -8,7 +8,10 @@ internal static class SearchIndexDefinition
     internal const string AnalyzerVersion = "2";
     internal const string AutocompleteVersion = "1";
     internal const string AutocompleteField = "autocomplete_word";
-    private const string AutocompleteMeta = "paperless_autocomplete_version";
+    internal const string AutocompleteMeta = "paperless_autocomplete_version";
+    internal const string VisibilityVersion = "1";
+    internal const string VisibilityField = "visibility_keys";
+    internal const string VisibilityMeta = "paperless_visibility_version";
 
     // Tantivy's remove_long(129) counts UTF-8 bytes, not UTF-16 characters.
     private const string Utf8LengthPredicate = "int n=0; String t=token.getTerm().toString(); for (int i=0;i<t.length();i++) { int c=(int)t.charAt(i); if (c<128) { n++; } else if (c<2048) { n+=2; } else if (c>=55296 && c<=56319 && i+1<t.length()) { n+=4; i++; } else { n+=3; } } return n<129;";
@@ -34,6 +37,7 @@ internal static class SearchIndexDefinition
 
         fields["checksum"] = Field("keyword");
         fields[AutocompleteField] = Field("keyword");
+        fields[VisibilityField] = Field("keyword");
         foreach (var name in new[] { "title", "content", "original_filename", "correspondent", "document_type", "storage_path", "tag", "note_text", "note_user", "custom_name", "custom_value" })
         {
             fields[name] = Field("text", "paperless_advanced");
@@ -119,7 +123,7 @@ internal static class SearchIndexDefinition
                     },
                 },
             },
-            ["mappings"] = new JsonObject { ["dynamic"] = "strict", ["_meta"] = new JsonObject { ["paperless_schema_version"] = Version, ["paperless_analyzer_version"] = AnalyzerVersion, [AutocompleteMeta] = AutocompleteVersion }, ["properties"] = fields },
+            ["mappings"] = new JsonObject { ["dynamic"] = "strict", ["_meta"] = new JsonObject { ["paperless_schema_version"] = Version, ["paperless_analyzer_version"] = AnalyzerVersion, [AutocompleteMeta] = AutocompleteVersion, [VisibilityMeta] = VisibilityVersion }, ["properties"] = fields },
         };
 
         if (stemmer is not null)
@@ -135,16 +139,24 @@ internal static class SearchIndexDefinition
     internal static bool HasAutocomplete(JsonNode? mappings) => mappings?["_meta"]?[AutocompleteMeta] is not null;
 
     /// <summary>Generations created before autocomplete stay valid; they cannot serve suggestions.</summary>
-    internal static void RemoveAutocomplete(JsonObject definition)
+    internal static void RemoveAutocomplete(JsonObject definition) => Remove(definition, AutocompleteMeta, AutocompleteField);
+
+    internal static bool HasVisibility(JsonNode? mappings) => mappings?["_meta"]?[VisibilityMeta] is not null;
+
+    /// <summary>Generations created before visibility keys stay valid; they cannot serve suggestions either.</summary>
+    internal static void RemoveVisibility(JsonObject definition) => Remove(definition, VisibilityMeta, VisibilityField);
+
+    private static void Remove(JsonObject definition, string meta, string field)
     {
-        definition["mappings"]!["_meta"]!.AsObject().Remove(AutocompleteMeta);
-        definition["mappings"]!["properties"]!.AsObject().Remove(AutocompleteField);
+        definition["mappings"]!["_meta"]!.AsObject().Remove(meta);
+        definition["mappings"]!["properties"]!.AsObject().Remove(field);
     }
 
     internal static JsonObject CreateVersion2(string? language = null)
     {
         var definition = Create(language);
         RemoveAutocomplete(definition);
+        RemoveVisibility(definition);
         definition["mappings"]!["_meta"]!["paperless_schema_version"] = "2";
         definition["mappings"]!["properties"]!.AsObject().Remove("added_epoch_micros");
         definition["mappings"]!["properties"]!.AsObject().Remove("modified_epoch_micros");

@@ -7,76 +7,236 @@ namespace SearchService.Api.Tests.Search;
 
 public class SuggestionEndpointTests
 {
+    private static readonly object s_unrestricted = new { unrestricted = true };
+
+    private static object Restricted(long userId, params long[] groupIds) => new { userId, groupIds };
+
+    private static object Request(string prefix, int limit, object? viewer = null) =>
+        new { prefix, limit, viewer = viewer ?? s_unrestricted };
+
     private static string[] Terms(JsonObject page) =>
         [.. page["suggestions"]!.AsArray().Select(item => item!["term"]!.GetValue<string>())];
+
+    private static long[] Counts(JsonObject page) =>
+        [.. page["suggestions"]!.AsArray().Select(item => item!["documentCount"]!.GetValue<long>())];
 
     private static string TermToken(JsonObject page, int index = 0) =>
         page["suggestions"]![index]!["termToken"]!.GetValue<string>();
 
+    private static string[] Filters(JsonNode query) =>
+        [.. query["bool"]!["filter"]!.AsArray().Select(filter => filter!.ToJsonString())];
+
     private static Task<JsonObject> SuggestAsync(HttpClient client, object request) =>
         OkAsync(client, Suggestions, request, "SuggestTermsResponse");
 
-    private static object Continuation(JsonObject page, string prefix = "In", int limit = 2) => new
+    private static object Continuation(JsonObject page, string prefix = "In", int limit = 2, object? viewer = null) => new
     {
         prefix,
         limit,
+        viewer = viewer ?? s_unrestricted,
         sessionToken = (string?)page["sessionToken"],
         cursor = (string?)page["nextCursor"],
     };
 
+    // The engine orders by document count descending, then term.
     private static Engine Paged() => new()
     {
-        Search = body => (string?)body["aggs"]!["terms"]!["composite"]!["after"]!["term"] == "invoices"
-            ? Engine.Terms("inward", "jam")
-            : Engine.Terms("invoice", "invoices", "inward"),
+        Search = _ => Engine.Counted(("invoices", 5), ("invoice", 2), ("inward", 2)),
     };
 
     [Theory]
     [InlineData("Elasticsearch")]
     [InlineData("OpenSearch")]
-    public async Task EnumeratesPrefixTermsInLexicalOrderWithStableContinuation(string provider)
+    public async Task RanksPrefixTermsByDocumentCountWithStableContinuation(string provider)
     {
         var engine = Paged();
         var clock = new Clock();
         using var host = Host(engine, Caller, provider, clock: clock);
         using var client = host.CreateClient();
 
-        var first = await SuggestAsync(client, new { prefix = " In ", limit = 2 });
+        var first = await SuggestAsync(client, Request(" In ", 2));
 
-        Assert.Equal(["invoice", "invoices"], Terms(first));
+        Assert.Equal(["invoices", "invoice"], Terms(first));
+        Assert.Equal([5L, 2L], Counts(first));
         Assert.True(first["hasMore"]!.GetValue<bool>());
-        Assert.Equal(clock.Now.ToUnixTimeSeconds() + 120,
+        Assert.Equal(clock.Now.ToUnixTimeSeconds() + 30,
             DateTimeOffset.Parse(first["expiresAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture).ToUnixTimeSeconds());
         var body = Assert.Single(engine.Searches);
-        Assert.Equal("in", (string?)body["query"]!["bool"]!["filter"]!["prefix"]!["autocomplete_word"]);
+        Assert.Equal("""{"prefix":{"autocomplete_word":"in"}}""", Assert.Single(Filters(body["query"]!)));
         Assert.NotNull(body["query"]!["bool"]!["must_not"]!["term"]!["search_deleted"]);
         Assert.Equal(0, body["size"]!.GetValue<int>());
-        Assert.Equal("pit-1", (string?)body["pit"]!["id"]);
-        var composite = body["aggs"]!["terms"]!["composite"]!;
-        Assert.Equal(3, composite["size"]!.GetValue<int>());
-        Assert.Equal("autocomplete_word", (string?)composite["sources"]![0]!["term"]!["terms"]!["field"]);
-        Assert.Equal("im\U0010FFFF", (string?)composite["after"]!["term"]);
+        Assert.Equal("""{"id":"pit-1","keep_alive":"30s"}""", body["pit"]!.ToJsonString());
+        Assert.Equal("""{"field":"autocomplete_word","include":"in.*","size":3,"order":[{"_count":"desc"},{"_key":"asc"}]}""",
+            body["aggs"]!["terms"]!["terms"]!.ToJsonString());
+        Assert.Contains(engine.Requests, request => request.Path.EndsWith("keep_alive=30s", StringComparison.Ordinal));
         Assert.Equal(0, engine.Closed);
 
-        clock.Now = clock.Now.AddSeconds(30);
+        clock.Now = clock.Now.AddSeconds(10);
         var second = await SuggestAsync(client, Continuation(first, " In "));
 
         Assert.Equal(["inward"], Terms(second));
+        Assert.Equal([2L], Counts(second));
         Assert.False(second["hasMore"]!.GetValue<bool>());
         Assert.Null(second["nextCursor"]);
         Assert.Equal((string?)first["expiresAt"], (string?)second["expiresAt"]);
+        Assert.Equal(5, engine.Searches.Last()["aggs"]!["terms"]!["terms"]!["size"]!.GetValue<int>());
         Assert.Equal(1, engine.Opened);
         Assert.Equal(0, engine.Closed);
     }
 
     [Fact]
-    public async Task EmptyResultReleasesTheSnapshotAndStillReturnsASession()
+    public async Task RankingStopsAtTenThousandTerms()
     {
-        var engine = new Engine { Search = _ => Engine.Terms("jam") };
+        var engine = new Engine
+        {
+            Search = body => Engine.Terms([.. Enumerable.Range(0, body["aggs"]!["terms"]!["terms"]!["size"]!.GetValue<int>())
+                .Select(index => $"in{index:D5}")]),
+        };
         using var host = Host(engine, Caller);
         using var client = host.CreateClient();
 
-        var page = await SuggestAsync(client, new { prefix = "zz", limit = 5 });
+        var page = await SuggestAsync(client, Request("in", 1000));
+        int pages = 1;
+        while (page["hasMore"]!.GetValue<bool>() && pages < 20)
+        {
+            page = await SuggestAsync(client, Continuation(page, "in", 1000));
+            pages++;
+        }
+
+        Assert.Equal(10, pages);
+        Assert.Equal("in09999", Terms(page)[^1]);
+        Assert.Equal(10_000, engine.Searches.Last()["aggs"]!["terms"]!["terms"]!["size"]!.GetValue<int>());
+    }
+
+    [Theory]
+    [InlineData("Elasticsearch")]
+    [InlineData("OpenSearch")]
+    public async Task RestrictedViewerLimitsTermsAndSupportingDocuments(string provider)
+    {
+        const string VisibleToSeven = """{"terms":{"visibility_keys":["all","u:7","g:3","g:5"]}}""";
+        var engine = Paged();
+        using var host = Host(engine, Caller, provider);
+        using var client = host.CreateClient();
+
+        var page = await SuggestAsync(client, Request("in", 2, Restricted(7, 5, 3, 5)));
+
+        Assert.Equal(["""{"prefix":{"autocomplete_word":"in"}}""", VisibleToSeven], Filters(engine.Searches.Single()["query"]!));
+
+        engine.Search = _ => Engine.Roots(3);
+        await OkAsync(client, Support, new { sessionToken = (string?)page["sessionToken"], termToken = TermToken(page), limit = 10 },
+            "SuggestionSupportResponse");
+
+        var support = engine.Searches.Last();
+        Assert.Equal(["""{"term":{"autocomplete_word":"invoices"}}""", VisibleToSeven], Filters(support["query"]!["bool"]!["must"]!));
+        Assert.Equal("""{"id":"pit-1","keep_alive":"30s"}""", support["pit"]!.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("""{"unrestricted":false}""")]
+    [InlineData("""{"unrestricted":"true"}""")]
+    [InlineData("""{"unrestricted":true,"userId":1,"groupIds":[]}""")]
+    [InlineData("""{"unrestricted":true,"unrestricted":true}""")]
+    [InlineData("""{"userId":1}""")]
+    [InlineData("""{"groupIds":[]}""")]
+    [InlineData("""{"userId":0,"groupIds":[]}""")]
+    [InlineData("""{"userId":null,"groupIds":[]}""")]
+    [InlineData("""{"userId":"1","groupIds":[]}""")]
+    [InlineData("""{"userId":1,"groupIds":null}""")]
+    [InlineData("""{"userId":1,"groupIds":[0]}""")]
+    [InlineData("""{"userId":1,"groupIds":[],"superuser":true}""")]
+    public async Task RejectsInvalidViewersBeforeEngineIo(string viewer)
+    {
+        var engine = new Engine();
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+        await ErrorAsync(client, Suggestions, $$"""{"prefix":"in","limit":1,"viewer":{{viewer}}}""", 400, "INVALID_QUERY");
+        Assert.Empty(engine.Requests);
+    }
+
+    // Real identifiers reach about 300 characters, because they carry the filter of the read alias.
+    private static Engine LongSnapshotId()
+    {
+        var engine = Paged();
+        engine.Pit = new string('p', 300);
+        return engine;
+    }
+
+    private static long[] Groups(int count, long step) => [.. Enumerable.Range(1, count).Select(index => index * step)];
+
+    [Fact]
+    public async Task RejectsMoreThanOneThousandGroups()
+    {
+        var engine = new Engine();
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+        await ErrorAsync(client, Suggestions, Request("in", 1, Restricted(7, Groups(1001, 1))), 400, "INVALID_QUERY");
+        Assert.Empty(engine.Requests);
+    }
+
+    [Theory]
+    [InlineData(1000, 100)]
+    // Identifiers far apart need two stored bytes per group.
+    [InlineData(900, 999)]
+    public async Task CarriesTheViewerGroupsToSupportingDocuments(int count, long step)
+    {
+        var engine = LongSnapshotId();
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+
+        var page = await SuggestAsync(client, Request("in", 1, Restricted(long.MaxValue, Groups(count, step))));
+        engine.Search = _ => Engine.Roots(3);
+        await OkAsync(client, Support, new { sessionToken = (string?)page["sessionToken"], termToken = TermToken(page), limit = 10 },
+            "SuggestionSupportResponse");
+
+        var keys = engine.Searches.Last()["query"]!["bool"]!["must"]!["bool"]!["filter"]![1]!["terms"]!["visibility_keys"]!.AsArray();
+        Assert.Equal(count + 2, keys.Count);
+        Assert.Equal($"u:{long.MaxValue}", (string?)keys[1]);
+        Assert.Equal($"g:{count * step}", (string?)keys[^1]);
+    }
+
+    [Fact]
+    public async Task AViewerTooLargeForTheSessionTokenIsUnavailableRatherThanTruncated()
+    {
+        var engine = LongSnapshotId();
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+        await ErrorAsync(client, Suggestions, Request("in", 1, Restricted(7, Groups(1000, 1_000_000_000))), 503, "SERVICE_UNAVAILABLE");
+        Assert.Equal(1, engine.Closed);
+    }
+
+    [Fact]
+    public async Task ContinuationIsBoundToTheViewer()
+    {
+        var engine = Paged();
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+        var first = await SuggestAsync(client, Request("in", 2, Restricted(7, 3, 5)));
+        var everything = await SuggestAsync(client, Request("in", 2));
+        var searches = engine.Searches.Count();
+
+        foreach (var other in new[] { Restricted(8, 3, 5), Restricted(7, 3), Restricted(7, 3, 5, 6), s_unrestricted })
+        {
+            await ErrorAsync(client, Suggestions, Continuation(first, "in", viewer: other), 400, "INVALID_CURSOR");
+        }
+        await ErrorAsync(client, Suggestions, Continuation(everything, "in", viewer: Restricted(7, 3, 5)), 400, "INVALID_CURSOR");
+        Assert.Equal(searches, engine.Searches.Count());
+
+        // The same viewer, listed in another order, continues.
+        var second = await SuggestAsync(client, Continuation(first, "in", viewer: Restricted(7, 5, 3, 3)));
+        Assert.Equal(["inward"], Terms(second));
+    }
+
+    [Fact]
+    public async Task EmptyResultReleasesTheSnapshotAndStillReturnsASession()
+    {
+        var engine = new Engine { Search = _ => Engine.Terms() };
+        using var host = Host(engine, Caller);
+        using var client = host.CreateClient();
+
+        var page = await SuggestAsync(client, Request("zz", 5));
 
         Assert.Empty(Terms(page));
         Assert.False(page["hasMore"]!.GetValue<bool>());
@@ -94,7 +254,7 @@ public class SuggestionEndpointTests
         using var host = Host(engine, Caller);
         using var client = host.CreateClient();
 
-        var page = await SuggestAsync(client, new { prefix, limit = 5 });
+        var page = await SuggestAsync(client, Request(prefix, 5));
 
         Assert.Empty(Terms(page));
         Assert.Empty(engine.Searches);
@@ -102,15 +262,19 @@ public class SuggestionEndpointTests
     }
 
     [Theory]
-    [InlineData("Straß", "strass")]
-    [InlineData("ÉLAN", "elan")]
-    public async Task PrefixIsFoldedLikeTheIndexedWords(string prefix, string folded)
+    [InlineData("Straß", "strass", "strass.*")]
+    [InlineData("ÉLAN", "elan", "elan.*")]
+    // Folding "⑴" yields parentheses, which the aggregation pattern must treat literally.
+    [InlineData("⑴", "(1)", "\\(1\\).*")]
+    public async Task PrefixIsFoldedLikeTheIndexedWords(string prefix, string folded, string pattern)
     {
         var engine = new Engine { Search = _ => Engine.Terms() };
         using var host = Host(engine, Caller);
         using var client = host.CreateClient();
-        await SuggestAsync(client, new { prefix, limit = 5 });
-        Assert.Equal(folded, (string?)Assert.Single(engine.Searches)["query"]!["bool"]!["filter"]!["prefix"]!["autocomplete_word"]);
+        await SuggestAsync(client, Request(prefix, 5));
+        var body = Assert.Single(engine.Searches);
+        Assert.Equal(folded, (string?)body["query"]!["bool"]!["filter"]![0]!["prefix"]!["autocomplete_word"]);
+        Assert.Equal(pattern, (string?)body["aggs"]!["terms"]!["terms"]!["include"]);
     }
 
     [Theory]
@@ -127,7 +291,8 @@ public class SuggestionEndpointTests
         var engine = new Engine();
         using var host = Host(engine, Caller);
         using var client = host.CreateClient();
-        await ErrorAsync(client, Suggestions, body, 400, code);
+        // Every case carries a valid viewer, so it fails for the reason it names.
+        await ErrorAsync(client, Suggestions, body.Insert(body.Length - 1, ""","viewer":{"unrestricted":true}"""), 400, code);
         Assert.Empty(engine.Requests);
     }
 
@@ -137,8 +302,8 @@ public class SuggestionEndpointTests
         var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         using var host = Host(Paged(), Caller, key: key);
         using var client = host.CreateClient();
-        var first = await SuggestAsync(client, new { prefix = "In", limit = 2 });
-        var other = await SuggestAsync(client, new { prefix = "In", limit = 2 });
+        var first = await SuggestAsync(client, Request("In", 2));
+        var other = await SuggestAsync(client, Request("In", 2));
 
         await ErrorAsync(client, Suggestions, Continuation(first, prefix: "inv"), 400, "INVALID_CURSOR");
         await ErrorAsync(client, Suggestions, Continuation(first, limit: 3), 400, "INVALID_CURSOR");
@@ -146,6 +311,7 @@ public class SuggestionEndpointTests
         {
             prefix = "In",
             limit = 2,
+            viewer = s_unrestricted,
             sessionToken = (string?)other["sessionToken"],
             cursor = (string?)first["nextCursor"],
         }, 400, "INVALID_CURSOR");
@@ -163,7 +329,7 @@ public class SuggestionEndpointTests
         var clock = new Clock();
         using var host = Host(engine, Caller, clock: clock);
         using var client = host.CreateClient();
-        var first = await SuggestAsync(client, new { prefix = "In", limit = 2 });
+        var first = await SuggestAsync(client, Request("In", 2));
         var support = new { sessionToken = (string?)first["sessionToken"], termToken = TermToken(first), limit = 10 };
 
         engine.SearchStatus = HttpStatusCode.NotFound;
@@ -171,7 +337,7 @@ public class SuggestionEndpointTests
         await ErrorAsync(client, Support, support, 410, "CURSOR_EXPIRED");
 
         engine.SearchStatus = HttpStatusCode.OK;
-        clock.Now = clock.Now.AddSeconds(120);
+        clock.Now = clock.Now.AddSeconds(30);
         var searches = engine.Searches.Count();
         await ErrorAsync(client, Suggestions, Continuation(first), 410, "CURSOR_EXPIRED");
         await ErrorAsync(client, Support, support, 410, "CURSOR_EXPIRED");
@@ -181,13 +347,17 @@ public class SuggestionEndpointTests
     [Theory]
     [InlineData("""{"generation":{"mappings":{"_meta":{"paperless_schema_version":"3"},"properties":{}}}}""")]
     [InlineData("""{"generation":{"mappings":{"_meta":{"paperless_schema_version":"2"},"properties":{}}}}""")]
-    public async Task GenerationWithoutAutocompleteWordsIsUnavailable(string mapping)
+    // Words but no visibility keys: an earlier generation must never serve unfiltered terms.
+    [InlineData("""{"generation":{"mappings":{"_meta":{"paperless_schema_version":"3","paperless_autocomplete_version":"1"},"properties":{"autocomplete_word":{"type":"keyword"}}}}}""")]
+    public async Task GenerationWithoutSuggestionFieldsIsUnavailable(string mapping)
     {
         var engine = new Engine { Mapping = mapping };
         using var host = Host(engine, Caller);
         using var client = host.CreateClient();
-        await ErrorAsync(client, Suggestions, new { prefix = "in", limit = 1 }, 503, "SERVICE_UNAVAILABLE");
+        await ErrorAsync(client, Suggestions, Request("in", 1), 503, "SERVICE_UNAVAILABLE");
+        await ErrorAsync(client, Suggestions, Request("in", 1, Restricted(7)), 503, "SERVICE_UNAVAILABLE");
         Assert.Equal(0, engine.Opened);
+        Assert.Empty(engine.Searches);
     }
 
     [Fact]
@@ -196,7 +366,7 @@ public class SuggestionEndpointTests
         var engine = new Engine();
         using var host = Host(engine, Caller, key: "");
         using var client = host.CreateClient();
-        await ErrorAsync(client, Suggestions, new { prefix = "in", limit = 1 }, 503, "SERVICE_UNAVAILABLE");
+        await ErrorAsync(client, Suggestions, Request("in", 1), 503, "SERVICE_UNAVAILABLE");
         Assert.Empty(engine.Requests);
     }
 
@@ -208,7 +378,7 @@ public class SuggestionEndpointTests
         var engine = new Engine { SearchStatus = (HttpStatusCode)status };
         using var host = Host(engine, Caller);
         using var client = host.CreateClient();
-        await ErrorAsync(client, Suggestions, new { prefix = "in", limit = 1 }, status, code, retryable);
+        await ErrorAsync(client, Suggestions, Request("in", 1), status, code, retryable);
         Assert.Equal(1, engine.Closed);
     }
 
@@ -220,7 +390,7 @@ public class SuggestionEndpointTests
         var engine = Paged();
         using var host = Host(engine, Caller, provider);
         using var client = host.CreateClient();
-        var terms = await SuggestAsync(client, new { prefix = "In", limit = 2 });
+        var terms = await SuggestAsync(client, Request("In", 2));
         engine.Search = body => body["search_after"] is null ? Engine.Roots(3, 7, 9) : Engine.Roots(9);
         var request = new JsonObject
         {
@@ -233,7 +403,8 @@ public class SuggestionEndpointTests
 
         Assert.Equal("[3,7]", first["rootDocumentIds"]!.ToJsonString());
         var body = engine.Searches.Last();
-        Assert.Equal("invoices", (string?)body["query"]!["bool"]!["must"]!["term"]!["autocomplete_word"]);
+        // An unrestricted viewer adds no visibility filter.
+        Assert.Equal("""{"term":{"autocomplete_word":"invoice"}}""", Assert.Single(Filters(body["query"]!["bool"]!["must"]!)));
         Assert.Equal("""[{"root_id":{"order":"asc"}}]""", body["sort"]!.ToJsonString());
         Assert.Equal("pit-1", (string?)body["pit"]!["id"]);
         Assert.False(body["_source"]!.GetValue<bool>());
@@ -253,8 +424,8 @@ public class SuggestionEndpointTests
         var engine = Paged();
         using var host = Host(engine, Caller);
         using var client = host.CreateClient();
-        var one = await SuggestAsync(client, new { prefix = "In", limit = 2 });
-        var two = await SuggestAsync(client, new { prefix = "In", limit = 2 });
+        var one = await SuggestAsync(client, Request("In", 2));
+        var two = await SuggestAsync(client, Request("In", 2, Restricted(7)));
         engine.Search = _ => Engine.Roots(3, 7);
         var session = (string?)one["sessionToken"];
         var page = await OkAsync(client, Support, new { sessionToken = session, termToken = TermToken(one), limit = 1 },
@@ -265,6 +436,7 @@ public class SuggestionEndpointTests
         foreach (var invalid in new object[]
         {
             new { sessionToken = session, termToken = TermToken(two), limit = 1 },
+            new { sessionToken = (string?)two["sessionToken"], termToken = TermToken(one), limit = 1 },
             new { sessionToken = session, termToken = "broken", limit = 1 },
             new { sessionToken = "broken", termToken = TermToken(one), limit = 1 },
             new { sessionToken = session, termToken = TermToken(one, 1), limit = 1, cursor },

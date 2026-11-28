@@ -9,23 +9,30 @@ using SearchService.Infrastructure.SearchIndex;
 namespace SearchService.Infrastructure.SearchEngine.Queries;
 
 /// <summary>
-/// Autocomplete over one point-in-time snapshot. A session lives for a fixed time from its first page;
-/// term tokens and cursors belong to that session and expire with it.
+/// Autocomplete over one point-in-time snapshot of the roots one viewer may see. A session lives for a fixed
+/// time from its first page; term tokens and cursors belong to that session and expire with it.
 /// </summary>
 internal sealed class SuggestionQueryExecutor(SearchReadSession session, ProtectedTokens tokens, string? endpoint,
     TimeProvider clock) : ISuggestionQueryExecutor
 {
-    private sealed record Session(string Id, string? Pit, long Expires) : IExpiringState;
+    private sealed record Session(string Id, string? Pit, long Expires, ViewerScope? Viewer) : IExpiringState;
     private sealed record Term(string Value, long Expires) : IExpiringState;
-    private sealed record TermCursor(string After, long Expires) : IExpiringState;
+    private sealed record TermCursor(int Offset, long Expires) : IExpiringState;
     private sealed record SupportCursor(JsonElement After, long Expires) : IExpiringState;
+    private sealed record RankedTerm(string Value, long Documents);
 
-    private const string SessionPurpose = "suggestion-session-v1";
+    private const string SessionPurpose = "suggestion-session-v2";
     private const string TermPurpose = "suggestion-term-v1";
-    private const string TermCursorPurpose = "suggestion-cursor-v1";
+    private const string TermCursorPurpose = "suggestion-cursor-v2";
     private const string SupportCursorPurpose = "suggestion-support-cursor-v1";
 
-    private object Binding(string purpose, CandidateExecutionContext context, params object[] scope) =>
+    // Every keystroke with results holds a snapshot and engines cap open snapshots (OpenSearch: 300), so
+    // these live far shorter than candidate snapshots; a caller's whole traversal takes under 30 seconds.
+    private const int LifetimeSeconds = 30;
+    // A ranking by count cannot resume after a term, so each page ranks again from the top, up to this many.
+    private const int MaximumRankedTerms = 10_000;
+
+    private object Binding(string purpose, CandidateExecutionContext context, params object?[] scope) =>
         new object?[] { purpose, session.Provider, session.Alias, endpoint, context.TrustedCallerId, scope };
 
     private CandidateFailure? Open<T>(string? token, object binding, out T? state) where T : class, IExpiringState =>
@@ -35,6 +42,7 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
         CandidateExecutionContext context, CancellationToken cancellationToken)
     {
         if (!tokens.Available) { return CandidateFailure.CapabilityUnavailable; }
+        var viewer = ViewerScope.From(request.Viewer);
         Session? current = null;
         TermCursor? position = null;
         if (request.SessionToken is not null)
@@ -43,8 +51,9 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
             {
                 return invalidSession;
             }
-            if (Open(request.Cursor, Binding(TermCursorPurpose, context, current!.Id, request.Prefix, request.Limit), out position)
-                is { } invalidCursor)
+            // The cursor is bound to the viewer, so another viewer cannot continue this traversal.
+            if (Open(request.Cursor, Binding(TermCursorPurpose, context, current!.Id, request.Prefix, request.Limit, viewer),
+                out position) is { } invalidCursor)
             {
                 return invalidCursor;
             }
@@ -55,25 +64,25 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
         {
             if (current is not null)
             {
-                return await PageAsync(current, request, word!, position!.After, context, token);
+                return await PageAsync(current, request, word!, position!.Offset, context, token);
             }
             if (!await session.IsFilteredReadAliasAsync(context.CorrelationId, token))
             {
                 return CandidateFailure.DependencyUnavailable;
             }
-            if (await session.RequireAutocompleteFieldAsync(context.CorrelationId, token) is { } incompatible)
+            if (await session.RequireSuggestionFieldsAsync(context.CorrelationId, token) is { } incompatible)
             {
                 return incompatible;
             }
             var started = new Session(Guid.NewGuid().ToString("N"), null,
-                clock.GetUtcNow().AddSeconds(SearchSnapshot.LifetimeSeconds).ToUnixTimeSeconds());
-            if (word is null) { return Page(started, request, [], false, context); }
+                clock.GetUtcNow().AddSeconds(LifetimeSeconds).ToUnixTimeSeconds(), viewer);
+            if (word is null) { return Page(started, request, [], null, context); }
 
-            var snapshots = session.Snapshots(context.CorrelationId);
+            var snapshots = session.Snapshots(context.CorrelationId, LifetimeSeconds);
             string? pit = await snapshots.OpenAsync(session.Alias!, token);
             try
             {
-                var outcome = await PageAsync(started with { Pit = pit }, request, word, null, context, token);
+                var outcome = await PageAsync(started with { Pit = pit }, request, word, 0, context, token);
                 // Only a page with terms leaves anything for the session to be used for.
                 if (outcome.Value is { Suggestions.Count: > 0 }) { pit = null; }
                 return outcome;
@@ -86,62 +95,57 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
     }
 
     private async Task<SearchOutcome<SuggestionPage>> PageAsync(Session current, SuggestTermsRequest request, string word,
-        string? after, CandidateExecutionContext context, CancellationToken cancellationToken)
+        int offset, CandidateExecutionContext context, CancellationToken cancellationToken)
     {
-        var query = new JsonObject
+        var query = Visible(new JsonObject { ["prefix"] = new JsonObject { [SearchIndexDefinition.AutocompleteField] = word } },
+            current.Viewer);
+        query["bool"]!["must_not"] = SearchQueryAdapter.Deleted();
+        int end = Math.Min(offset + request.Limit, MaximumRankedTerms);
+        // Buckets are built from the matching documents only: a hidden document adds neither a term nor a count.
+        var ranking = new JsonObject
         {
-            ["bool"] = new JsonObject
-            {
-                ["filter"] = new JsonObject { ["prefix"] = new JsonObject { [SearchIndexDefinition.AutocompleteField] = word } },
-                ["must_not"] = SearchQueryAdapter.Deleted(),
-            },
+            ["field"] = SearchIndexDefinition.AutocompleteField,
+            ["include"] = Literal(word) + ".*",
+            ["size"] = Math.Min(end + 1, MaximumRankedTerms),
+            ["order"] = new JsonArray(new JsonObject { ["_count"] = "desc" }, new JsonObject { ["_key"] = "asc" }),
         };
-        var composite = new JsonObject
-        {
-            ["size"] = request.Limit + 1,
-            ["sources"] = new JsonArray(new JsonObject
-            {
-                ["term"] = new JsonObject
-                {
-                    ["terms"] = new JsonObject { ["field"] = SearchIndexDefinition.AutocompleteField, ["order"] = "asc" },
-                },
-            }),
-            ["after"] = new JsonObject { ["term"] = after ?? Before(word) },
-        };
-        var result = await session.Queries(context.CorrelationId).AggregateSnapshotAsync(current.Pit!, query,
-            new JsonObject { ["terms"] = new JsonObject { ["composite"] = composite } }, cancellationToken);
+        var result = await session.Queries(context.CorrelationId, LifetimeSeconds).AggregateSnapshotAsync(current.Pit!, query,
+            new JsonObject { ["terms"] = new JsonObject { ["terms"] = ranking } }, cancellationToken);
         if (result is not EngineQueryResult.Document document)
         {
             return result is EngineQueryResult.Failure failure
                 ? SearchReadSession.Classify(failure.Kind, request.SessionToken is not null)
                 : CandidateFailure.InternalFailure;
         }
-        // The aggregation lists every word of the matching documents, in order. Prefix words are contiguous.
-        string[] terms = [.. document.Root.GetProperty("aggregations").GetProperty("terms").GetProperty("buckets").EnumerateArray()
-            .Select(bucket => bucket.GetProperty("key").GetProperty("term").GetString()!)
-            .TakeWhile(term => term.StartsWith(word, StringComparison.Ordinal))];
-        return Page(current with { Pit = document.PitId ?? current.Pit }, request, [.. terms.Take(request.Limit)],
-            terms.Length > request.Limit, context);
+        RankedTerm[] ranked = [.. document.Root.GetProperty("aggregations").GetProperty("terms").GetProperty("buckets")
+            .EnumerateArray()
+            .Select(bucket => new RankedTerm(bucket.GetProperty("key").GetString()!, bucket.GetProperty("doc_count").GetInt64()))];
+        return Page(current with { Pit = document.PitId ?? current.Pit }, request, [.. ranked.Skip(offset).Take(request.Limit)],
+            ranked.Length > end ? end : null, context);
     }
 
-    // Composite pagination is exclusive, so start just before the first word that could carry the prefix.
-    private static string Before(string word)
+    // Every read of a session goes through this, so none can ignore its viewer.
+    private static JsonObject Visible(JsonObject match, ViewerScope? viewer)
     {
-        Rune.DecodeLastFromUtf16(word, out var last, out int length);
-        int previous = last.Value == 0xE000 ? 0xD7FF : last.Value - 1;
-        return word[..^length] + new Rune(previous) + "\U0010FFFF";
+        JsonNode[] filters = viewer is null ? [match] : [match, viewer.Filter()];
+        return new JsonObject { ["bool"] = new JsonObject { ["filter"] = new JsonArray(filters) } };
     }
 
-    private SearchOutcome<SuggestionPage> Page(Session current, SuggestTermsRequest request, IReadOnlyList<string> terms,
-        bool more, CandidateExecutionContext context)
+    // The aggregation include is a Lucene regular expression: everything but letters and digits is escaped.
+    private static string Literal(string word) =>
+        string.Concat(word.EnumerateRunes().Select(rune => Rune.IsLetterOrDigit(rune) ? rune.ToString() : $"\\{rune}"));
+
+    private SearchOutcome<SuggestionPage> Page(Session current, SuggestTermsRequest request, IReadOnlyList<RankedTerm> terms,
+        int? nextOffset, CandidateExecutionContext context)
     {
         if (terms.Count == 0) { current = current with { Pit = null }; }
         var sessionToken = tokens.Seal(current, Binding(SessionPurpose, context));
-        var suggestions = terms.Select(term => new TermSuggestion(term,
-            tokens.Seal(new Term(term, current.Expires), Binding(TermPurpose, context, current.Id))!)).ToArray();
-        var next = more ? tokens.Seal(new TermCursor(terms[^1], current.Expires),
-            Binding(TermCursorPurpose, context, current.Id, request.Prefix, request.Limit)) : null;
-        if (sessionToken is null || more && next is null || suggestions.Any(item => item.TermToken is null))
+        var suggestions = terms.Select(term => new TermSuggestion(term.Value,
+            tokens.Seal(new Term(term.Value, current.Expires), Binding(TermPurpose, context, current.Id))!,
+            term.Documents)).ToArray();
+        var next = nextOffset is { } offset ? tokens.Seal(new TermCursor(offset, current.Expires),
+            Binding(TermCursorPurpose, context, current.Id, request.Prefix, request.Limit, current.Viewer)) : null;
+        if (sessionToken is null || nextOffset is not null && next is null || suggestions.Any(item => item.TermToken is null))
         {
             return CandidateFailure.CapabilityUnavailable;
         }
@@ -170,12 +174,10 @@ internal sealed class SuggestionQueryExecutor(SearchReadSession session, Protect
 
         return await session.RunAsync<SearchOutcome<SupportingDocumentsPage>>(context, async token =>
         {
-            var query = new JsonObject
-            {
-                ["term"] = new JsonObject { [SearchIndexDefinition.AutocompleteField] = term.Value },
-            };
+            var query = Visible(new JsonObject { ["term"] = new JsonObject { [SearchIndexDefinition.AutocompleteField] = term.Value } },
+                current.Viewer);
             var sort = new JsonArray(new JsonObject { ["root_id"] = new JsonObject { ["order"] = "asc" } });
-            var result = await session.Queries(context.CorrelationId).SearchSnapshotAsync(current.Pit, query, sort,
+            var result = await session.Queries(context.CorrelationId, LifetimeSeconds).SearchSnapshotAsync(current.Pit, query, sort,
                 request.Limit + 1, position?.After, (0, false), token);
             if (result is not EngineQueryResult.Success window)
             {

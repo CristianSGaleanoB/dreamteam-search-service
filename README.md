@@ -72,8 +72,8 @@ All operations use the same service identity, `X-Correlation-Id` header, deadlin
 | Operation | Returns | Request errors |
 | --- | --- | --- |
 | `POST /api/v1/search/highlights` | For 1–100 requested roots, in request order, those that still match, with `content` and `notes` fragments. | 400 `INVALID_MODE`, `INVALID_QUERY`, `QUERY_TOO_LONG`, `INVALID_DATE`, `INVALID_NUMBER` |
-| `POST /api/v1/search/suggestions` | Every word starting with `prefix`, in lexical order, from one snapshot. | 400 `INVALID_QUERY` (prefix, limit, shape), `INVALID_CURSOR` (tokens); 410 `CURSOR_EXPIRED` |
-| `POST /api/v1/search/suggestions/supporting-documents` | Every root containing one suggested term in that snapshot, in ascending ID order. | Same as suggestions |
+| `POST /api/v1/search/suggestions` | Words starting with `prefix` in the roots the `viewer` may see, most frequent first, from one snapshot. | 400 `INVALID_QUERY` (prefix, limit, shape), `INVALID_CURSOR` (tokens); 410 `CURSOR_EXPIRED` |
+| `POST /api/v1/search/suggestions/supporting-documents` | Every root visible to the session viewer that contains one suggested term in that snapshot, in ascending ID order. | Same as suggestions |
 | `POST /api/v1/search/candidates` with `mode: MORE_LIKE` | Lexically similar roots, best first, without the seed. | Candidate errors; 410 `CURSOR_EXPIRED` |
 
 Dependency failures return the candidate codes (429, 503, 504, 500).
@@ -92,17 +92,33 @@ Excluded (`NOT`) words are never marked. Only the first 1,000,000 characters of 
 
 ### Suggestions
 
-1. Send `prefix` and `limit`. Keep `sessionToken`, each `termToken` and `nextCursor`.
-2. While `hasMore` is true, repeat `prefix` and `limit` with the latest `sessionToken` and `cursor`.
-3. For each term, call supporting documents with `sessionToken`, `termToken` and `limit`; follow its `nextCursor`.
+1. Send `prefix`, `limit` and `viewer`. Keep `sessionToken`, each `termToken` and `nextCursor`.
+2. While `hasMore` is true and more terms are needed, repeat `prefix`, `limit` and `viewer` with the latest `sessionToken` and `cursor`.
+3. For each term to verify, call supporting documents with `sessionToken`, `termToken` and `limit`; follow its `nextCursor`.
 
-A session lasts 120 seconds from its first page and is not extended: finish both traversals before `expiresAt`, or start again. Tokens are encrypted with `CandidatePagination__Key` and bound to the service caller, session, request and engine configuration. Without the key these operations return 503.
+```json
+{"prefix": "invo", "limit": 10, "viewer": {"userId": 7, "groupIds": [2]}}
+```
+
+```json
+{"sessionToken": "...", "expiresAt": "2030-01-01T12:05:00Z",
+ "suggestions": [{"term": "invoice", "termToken": "...", "documentCount": 3}],
+ "hasMore": false, "nextCursor": null}
+```
+
+**Viewer.** `viewer` is required and is exactly `{"unrestricted": true}` or `{"userId": 7, "groupIds": [2]}` (positive IDs, at most 1,000 groups, `groupIds` may be empty). Terms, `documentCount`, order and supporting documents come only from the roots that viewer may see: roots without an owner, owned by the user, or on which the user or one of the groups is a viewer. An unrestricted viewer sees every root. The viewer travels inside `sessionToken`, so supporting documents does not repeat it; a continuation with another viewer is `INVALID_CURSOR`. A session token holds 1,000 groups whose IDs are below 100,000; a larger set of much sparser IDs can answer 503.
+
+**Permission fields.** The rule is read from three optional [SearchDocument](docs/interfaces/search/search-document.v1.schema.json) fields, sent together or not at all: `ownerId` (a user ID or null), `viewerUserIds` and `viewerGroupIds`. A root indexed without them has unknown visibility and never contributes to a restricted viewer. They are stored as `visibility_keys`, not as sent. A permission or grant change reaches suggestions only when the producer republishes the root with a higher revision (the same revision with other content is a conflict). Indexed permissions can lag, so Paperless still checks current permissions before showing a term.
+
+**Order and limits.** Terms are ordered by `documentCount` descending, then term ascending. A traversal ranks at most the 10,000 most frequent matching terms, and each page ranks again from the top. Counts are exact on single-shard generations, the default; on more shards the engine approximates them.
+
+**Session lifetime.** A session lasts 30 seconds from its first page and is not extended: finish both traversals before `expiresAt`, or start again. Tokens are encrypted with `CandidatePagination__Key` and bound to the service caller, session, request and engine configuration. Without the key these operations return 503.
 
 Words come from title, effective content, correspondent, document type and tags. They are lowercased and ASCII-folded, split on anything that is not a letter or digit, and limited to 128 UTF-8 bytes. The prefix is trimmed and folded the same way; one containing a space or punctuation matches nothing.
 
-**Index requirement.** Suggestions need the `autocomplete_word` field, written at indexing time into generations created by this version. An earlier v3 or v2 generation stays valid for indexing and every other query, but suggestions return 503 `SERVICE_UNAVAILABLE` (`retryable: false`). Words are not backfilled: populate a new generation from authoritative events. Upgrade indexing consumers together, because an older consumer writes documents without words.
+**Index requirement.** Suggestions need the `autocomplete_word` and `visibility_keys` fields, written at indexing time into generations created by this version. An earlier generation, with or without words, stays valid for indexing, activation and every other query, but suggestions return 503 `SERVICE_UNAVAILABLE` (`retryable: false`) for every viewer. Nothing is backfilled: populate a new generation from authoritative events. Upgrade indexing consumers before producers send permission fields: an older consumer rejects them as invalid, and writes documents without keys into a new generation.
 
-**Engine limits.** Each open session holds a point in time. OpenSearch allows 300 open PIT contexts by default (`search.max_open_pit_context`), so frequent keystroke requests need client-side debouncing or a higher limit. Enumeration cost grows with the number and vocabulary of matching documents.
+**Engine limits.** Each session with results holds a point in time for up to 30 seconds after its last read (a candidate traversal: 120 seconds). OpenSearch allows 300 open PIT contexts by default (`search.max_open_pit_context`), shared with candidate search, so about 10 suggestion requests per second sustained can exhaust it. Debounce keystrokes on the client or raise the limit.
 
 ### MORE_LIKE
 
@@ -119,8 +135,8 @@ Continuation works like other candidate cursors, bound to the seed and limit. Be
 | Phrase markup | Per term | Elasticsearch may mark a phrase as one span; OpenSearch marks each word |
 | Note fragment | One snippet over all notes joined | Best fragment of the individual notes |
 | Large documents | Whole text analyzed | First 1,000,000 characters analyzed |
-| Suggestion order and limit | Document frequency, then alphabetical; public limit | Lexical, with full enumeration; Paperless computes authorized frequency and applies the public limit |
-| Suggestion visibility | Filtered by indexed grants | Not filtered; Paperless checks supporting roots |
+| Suggestion order and limit | Document frequency, then alphabetical; public limit | Same order over indexed visibility; at most 10,000 ranked terms; Paperless verifies and applies the public limit |
+| Suggestion visibility | Filtered by indexed grants | Filtered by indexed grants for the given viewer; Paperless still checks supporting roots |
 | Suggestion words | Any length | Up to 128 UTF-8 bytes; words in scripts with combining marks may split differently, and Paperless then drops them |
 | Similarity terms | Taken from the whole stored document | Only the text fields listed above; not notes or custom fields |
 | Similarity ranking | Tantivy scoring; deleted-statistics panic returns nothing | Engine BM25; no scores returned |
@@ -273,7 +289,7 @@ unset US035_TEST_DISPOSABLE US035_TEST_ELASTICSEARCH US035_TEST_OPENSEARCH
 
 Wait for both engines to respond before running the tests and check the results for skipped tests. The suite covers TEXT, TITLE and representative ADVANCED boolean, phrase, metadata, CJK, timestamp and English stemming-pattern queries through the configured filtered read alias, including deletion, stale updates and restoration. It also traverses timestamp-filtered results with RELEVANCE/CREATED sorts, checks tombstone visibility, exercises snapshot eviction and verifies absolute ranks. Run `bash tools/verify-us035.sh` for a single Release build, focused and full tests, format and whitespace checks, counts and detailed local logs. With disposable verification enabled both provider tests must pass.
 
-`SearchEnhancementLiveTests` uses the same three variables. It covers highlights (including a document far larger than the default `SearchEngine:MaxResponseBytes`), suggestion and supporting-document traversal, MORE_LIKE, and a generation without autocomplete words:
+`SearchEnhancementLiveTests` uses the same three variables. It covers highlights (including a document far larger than the default `SearchEngine:MaxResponseBytes`), suggestion and supporting-document traversal, each visibility rule for restricted viewers, MORE_LIKE, and generations without autocomplete words or visibility keys:
 
 ```bash
 dotnet test SearchService.slnx -c Release --filter 'FullyQualifiedName~SearchEnhancementLiveTests'
@@ -543,7 +559,7 @@ Keep new implementation aligned with the responsibility boundaries above. Add in
 
 - **US-034 — Core Search Indexing:** Canonical revision-aware UPSERT/DELETE operations are implemented and reused by US-037.
 - **US-035 — Search Query Functionality:** The agreed candidate-query subset is implemented and verified as summarized above. Optional fuzzy-enabled Paperless configurations using `ADVANCED_FUZZY_SEARCH_THRESHOLD` are explicitly out of scope; the default non-fuzzy behavior is the target. Compatibility evidence is representative, not exhaustive.
-- **US-036 — Additional Search Capabilities:** Highlights, autocomplete with supporting documents, and lexical MORE_LIKE are implemented in Search Service. Paperless/ACL consumption, permission and freshness checks, and parity tolerances remain open.
+- **US-036 — Additional Search Capabilities:** Highlights, viewer-restricted autocomplete with supporting documents, and lexical MORE_LIKE are implemented in Search Service. Paperless/ACL consumption, permission and freshness checks, and parity tolerances remain open.
 - **US-037/US-047 — Asynchronous Projection and Indexing:** Search-side Valkey consumption/recovery, controlled fixture reconstruction, and fixture-only alias activation/recovery are implemented. Producer publication, authoritative Paperless reconstruction, concurrent-change reconciliation, and production activation remain separate work.
 - **US-038 — Paperless Search Integration:** ACL integration, candidate enrichment, authoritative permission filtering, and legacy-compatible public search behavior.
 - **US-039/US-040 — Validation and Cutover:** End-to-end compatibility, operational verification, and controlled legacy search retirement.

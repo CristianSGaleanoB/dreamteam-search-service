@@ -7,12 +7,12 @@ info:
     highlight operations, pagination policy, authorized counts and relevance tolerances remain open. Only Paperless
     decides document visibility. All examples contain fictional data. Every operation requires an authenticated
     internal service caller using a Keycloak-issued bearer token. Root and seed IDs are positive numeric
-    Paperless primary keys. Future ownerId, viewerUserIds and viewerGroupIds are also numeric Paperless IDs and are not
-    inputs to this query API. Clients must preserve 64-bit integer precision. Operational integration requires
+    Paperless primary keys, as are the user and group IDs of a suggestion viewer and of the optional ownerId,
+    viewerUserIds and viewerGroupIds projection fields. Clients must preserve 64-bit integer precision. Operational integration requires
     authenticated, authorized service-to-service access. Search validates the configured issuer, audience,
     signature, expiry, approved client and search.query scope. The implemented candidate endpoint fails closed
-    without a trusted caller. No end-user identity is required by these
-    operations; Paperless retains end-user authorization.
+    without a trusted caller. The caller authenticates only itself; a suggestion viewer is data that narrows
+    results, not an authenticated end user, and Paperless retains end-user authorization.
 security:
   - searchServiceBearer: []
 servers:
@@ -167,19 +167,23 @@ paths:
   /api/v1/search/suggestions:
     post:
       operationId: SuggestTerms
-      summary: Enumerate candidate autocomplete terms
-      description: 'Enumerate every distinct prefix-matching term from a stable search snapshot in deterministic
-        lexical order, without filtering by stale permission snapshots. The first request omits sessionToken and
-        cursor; continuation repeats prefix and limit with both tokens. Response sessionToken and termToken are
-        opaque, caller-bound and valid until expiresAt. A termToken identifies a term within the same snapshot.
-        Enumerate all term pages before selecting the highest authorized frequencies. Internal terms and counts
-        must never be sent to end users before current Paperless authorization. Expiry returns 410. A term is only
-        a candidate: Paperless must verify both current visibility and that the term remains present in at least
-        one currently authoritative searchable field of a supporting root before returning it. Visibility alone
-        is insufficient. If any deadline, request or result budget prevents complete verification needed for the
-        selected public semantics, fail closed with an explicit error; do not return an unverified term or label
-        an incomplete count exact. Exact authorized-frequency ranking requires exhausting every term page and every
-        support page and can be expensive. Agreement on budgets, freshness and public error behavior remains open.'
+      summary: Rank candidate autocomplete terms for one viewer
+      description: 'Return prefix-matching terms from a stable search snapshot of the roots the viewer may see,
+        ordered by documentCount descending and then by term ascending. Terms, counts and order come only from
+        those roots. A restricted viewer sees a root that has no owner, or that the user owns, or on which the
+        user or one of the groups is a viewer, as recorded in the indexed permission fields; a root indexed
+        without them is unknown and never contributes. An unrestricted viewer sees every root. An index generation
+        without these fields answers 503 SERVICE_UNAVAILABLE. The first request omits sessionToken and cursor;
+        continuation repeats prefix, limit and viewer with both tokens, and a different viewer is INVALID_CURSOR
+        (group order and repetitions do not matter). Response sessionToken and termToken are opaque, caller- and
+        viewer-bound and valid until expiresAt, 30 seconds after the first page; expiry returns 410. A traversal
+        ranks at most the 10000 most frequent matching terms. Counts are exact on single-shard generations.
+        Indexed permissions can be stale, so this narrowing is not authorization. Internal terms and counts must
+        never be sent to end users before current Paperless authorization. A term is only a candidate: Paperless
+        must verify both current visibility and that the term remains present in at least one currently
+        authoritative searchable field of a supporting root before returning it. If any deadline, request or
+        result budget prevents that verification, fail closed with an explicit error; do not return an
+        unverified term.'
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       requestBody:
@@ -193,6 +197,10 @@ paths:
                 value:
                   prefix: invo
                   limit: 10
+                  viewer:
+                    userId: 7
+                    groupIds:
+                    - 2
       responses:
         '200':
           description: Successful internal response; all IDs and terms remain untrusted candidates.
@@ -214,6 +222,7 @@ paths:
                     suggestions:
                     - term: invoice
                       termToken: opaque-term
+                      documentCount: 3
                     hasMore: false
                     nextCursor: null
         '400':
@@ -274,22 +283,20 @@ paths:
     post:
       operationId: GetSuggestionSupportingDocuments
       summary: Enumerate supporting root documents for a candidate term
-      description: 'Auxiliary operation: enumerate every distinct root supporting a term in the referenced suggestion
-        snapshot, in ascending rootDocumentId order, without permission-based narrowing. Repeat sessionToken and
-        termToken with nextCursor until hasMore is false. Paperless checks each ID against current authoritative
-        permissions; a word is safe only if at least one supporting root remains visible. To reproduce authorized-frequency
-        ordering, count all currently authorized supporting roots per term and exhaust all term pages before applying
-        the public limit. No global frequency or index grant is an authorization decision. Fail closed on expiry,
-        timeout or incomplete validation. The snapshot can contain stale text, so privacy after content changes
-        requires further review. Paperless must additionally verify that the term is still present in the current
-        authoritative searchable projection of each supporting document counted, as well as its current visibility.
-        An index snapshot or permission check alone cannot establish current term presence. A proposed projection-revision
-        equality check is only sufficient if its monotonic revision covers every searchable field and changes to
-        the document or related-object membership that affect the searchable projection, and the comparison is current.
-        User and group permissions and membership are checked separately in Paperless; an indexed revision does not
-        establish current access. This mechanism is not yet implemented or approved. When the chosen
-        exact result cannot be established within time, request or result budgets, fail closed with an explicit
-        error, not a partial success presented as complete.'
+      description: 'Auxiliary operation: enumerate the distinct roots that support a term in the referenced
+        suggestion snapshot and that the session viewer may see, in ascending rootDocumentId order. The viewer
+        travels inside sessionToken and is not repeated here. Repeat sessionToken and termToken with nextCursor
+        until hasMore is false. Paperless checks each ID against current authoritative permissions; a word is
+        safe only if at least one supporting root remains visible. The snapshot and its indexed permissions can
+        be stale: Paperless must additionally verify that the term is still present in the current authoritative
+        searchable projection of each supporting document it relies on. An index snapshot or permission check
+        alone cannot establish current term presence. A proposed projection-revision equality check is only
+        sufficient if its monotonic revision covers every searchable field and changes to the document or
+        related-object membership that affect the searchable projection, and the comparison is current. User and
+        group permissions and membership are checked separately in Paperless; an indexed revision does not
+        establish current access. This mechanism is not yet implemented or approved. When the chosen result cannot
+        be established within time, request or result budgets, fail closed with an explicit error, not a partial
+        success presented as complete.'
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       requestBody:
@@ -490,6 +497,34 @@ components:
         type: string
         format: uuid
   schemas:
+    PaperlessId:
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 9223372036854775807
+    SuggestionViewer:
+      description: Whose indexed visibility narrows suggestions; exactly one of the two forms.
+      oneOf:
+      - type: object
+        additionalProperties: false
+        properties:
+          unrestricted:
+            const: true
+        required:
+        - unrestricted
+      - type: object
+        additionalProperties: false
+        properties:
+          userId:
+            $ref: '#/components/schemas/PaperlessId'
+          groupIds:
+            type: array
+            maxItems: 1000
+            items:
+              $ref: '#/components/schemas/PaperlessId'
+        required:
+        - userId
+        - groupIds
     RootDocumentId:
       type: integer
       format: int64
@@ -730,6 +765,8 @@ components:
           minimum: 1
           maximum: 1000
           description: Provisional per-call limit; server may apply a lower documented limit.
+        viewer:
+          $ref: '#/components/schemas/SuggestionViewer'
         sessionToken:
           type: string
           minLength: 1
@@ -743,6 +780,7 @@ components:
       required:
       - prefix
       - limit
+      - viewer
       dependentRequired:
         cursor:
         - sessionToken
@@ -760,9 +798,15 @@ components:
           minLength: 1
           maxLength: 4096
           description: Opaque token bound to the original request, principal and stable search snapshot; expires.
+        documentCount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Roots visible to the viewer that contain the term; not an authorized count.
       required:
       - term
       - termToken
+      - documentCount
     SuggestTermsResponse:
       type: object
       additionalProperties: false

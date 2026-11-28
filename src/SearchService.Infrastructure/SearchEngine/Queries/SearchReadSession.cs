@@ -16,9 +16,11 @@ internal sealed class SearchReadSession(ISearchEngineTransport transport, string
     internal string? Alias => readAlias;
     private string EscapedAlias => Uri.EscapeDataString(readAlias!);
 
-    internal SearchQueryAdapter Queries(Guid correlationId) => new(transport, correlationId);
+    internal SearchQueryAdapter Queries(Guid correlationId, int keepAliveSeconds = SearchSnapshot.LifetimeSeconds) =>
+        new(transport, correlationId, keepAliveSeconds);
 
-    internal SearchSnapshot Snapshots(Guid correlationId) => new(transport, provider, correlationId);
+    internal SearchSnapshot Snapshots(Guid correlationId, int lifetimeSeconds = SearchSnapshot.LifetimeSeconds) =>
+        new(transport, provider, correlationId, lifetimeSeconds);
 
     internal async Task<T> RunAsync<T>(CandidateExecutionContext context, Func<CancellationToken, Task<T>> operation,
         Func<CandidateFailure, T> fail, CancellationToken cancellationToken)
@@ -102,10 +104,13 @@ internal sealed class SearchReadSession(ISearchEngineTransport transport, string
             && HasDocValues(mapping["properties"]?["added_epoch_micros"], "long")
             && HasDocValues(mapping["properties"]?["modified_epoch_micros"], "long"), correlationId, cancellationToken);
 
-    internal Task<CandidateFailure?> RequireAutocompleteFieldAsync(Guid correlationId, CancellationToken cancellationToken) =>
+    /// <summary>Suggestions need both the words and the visibility keys; without keys terms cannot be narrowed.</summary>
+    internal Task<CandidateFailure?> RequireSuggestionFieldsAsync(Guid correlationId, CancellationToken cancellationToken) =>
         RequireMappingAsync(mapping =>
-            mapping?["_meta"]?["paperless_autocomplete_version"]?.GetValue<string>() == SearchIndexDefinition.AutocompleteVersion
-            && HasDocValues(mapping["properties"]?[SearchIndexDefinition.AutocompleteField], "keyword"), correlationId, cancellationToken);
+            mapping?["_meta"]?[SearchIndexDefinition.AutocompleteMeta]?.GetValue<string>() == SearchIndexDefinition.AutocompleteVersion
+            && mapping["_meta"]?[SearchIndexDefinition.VisibilityMeta]?.GetValue<string>() == SearchIndexDefinition.VisibilityVersion
+            && HasDocValues(mapping["properties"]?[SearchIndexDefinition.AutocompleteField], "keyword")
+            && HasDocValues(mapping["properties"]?[SearchIndexDefinition.VisibilityField], "keyword"), correlationId, cancellationToken);
 
     private static bool HasDocValues(JsonNode? field, string type) =>
         field?["type"]?.GetValue<string>() == type && field["doc_values"]?.GetValue<bool>() != false;

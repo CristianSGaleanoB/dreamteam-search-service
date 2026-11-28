@@ -69,9 +69,10 @@ internal static class SearchEnhancementTestHost
         public List<(string Method, string Path, JsonObject? Body)> Requests { get; } = [];
         public Func<JsonObject, string> Search { get; set; } = _ => Hits();
         public HttpStatusCode SearchStatus { get; set; } = HttpStatusCode.OK;
+        public string Pit { get; set; } = "pit-1";
         public string? Seed { get; set; } = """{"found":true,"_seq_no":3,"_primary_term":1,"_source":{}}""";
         public string Mapping { get; set; } =
-            """{"generation":{"mappings":{"_meta":{"paperless_schema_version":"3","paperless_autocomplete_version":"1"},"properties":{"autocomplete_word":{"type":"keyword"}}}}}""";
+            """{"generation":{"mappings":{"_meta":{"paperless_schema_version":"3","paperless_autocomplete_version":"1","paperless_visibility_version":"1"},"properties":{"autocomplete_word":{"type":"keyword"},"visibility_keys":{"type":"keyword"}}}}}""";
 
         public IEnumerable<JsonObject> Searches => Requests.Where(r => r.Path.StartsWith("_search?", StringComparison.Ordinal)
             || r.Path.Contains("/_search?", StringComparison.Ordinal)).Select(r => r.Body!);
@@ -94,19 +95,22 @@ internal static class SearchEnhancementTestHost
                 }
                 return Ok("""{"generation":{"aliases":{"test-read":{"is_write_index":false,"filter":{"bool":{"must_not":[{"term":{"search_deleted":true}}]}}}}}}""");
             }
-            if (path.Contains("_pit?", StringComparison.Ordinal)) { return Ok("""{"id":"pit-1"}"""); }
-            if (path.Contains("point_in_time?", StringComparison.Ordinal)) { return Ok("""{"pit_id":"pit-1"}"""); }
+            if (path.Contains("_pit?", StringComparison.Ordinal)) { return Ok($$"""{"id":"{{Pit}}"}"""); }
+            if (path.Contains("point_in_time?", StringComparison.Ordinal)) { return Ok($$"""{"pit_id":"{{Pit}}"}"""); }
             return SearchStatus == HttpStatusCode.OK ? Ok(Search(Requests[^1].Body!)) : new HttpResponseMessage(SearchStatus);
         }
 
         internal static string Hits(params object[] hits) => Response(new { total = new { value = hits.Length, relation = "eq" }, hits });
 
-        internal static string Terms(params string[] terms) => JsonSerializer.Serialize(new
+        internal static string Terms(params string[] terms) => Counted([.. terms.Select(term => (term, 1L))]);
+
+        /// <summary>A terms aggregation answer; buckets are given already ordered, as the engine returns them.</summary>
+        internal static string Counted(params (string Term, long Count)[] buckets) => JsonSerializer.Serialize(new
         {
             timed_out = false,
             _shards = new { total = 1, successful = 1, failed = 0 },
             hits = new { hits = Array.Empty<object>() },
-            aggregations = new { terms = new { buckets = terms.Select(term => new { key = new { term }, doc_count = 1 }) } },
+            aggregations = new { terms = new { buckets = buckets.Select(bucket => new { key = bucket.Term, doc_count = bucket.Count }) } },
         });
 
         internal static string Roots(params long[] ids) => Response(new

@@ -2,7 +2,7 @@
 
 **Status:** REVIEW DRAFT — [search-api.v1.yaml](search-api.v1.yaml) and the indexing schemas [SearchDocument](search-document.v1.schema.json), [UPSERT](search-upsert.v1.schema.json), and [DELETE](search-delete.v1.schema.json) are proposed for review. Candidate models and component tests implement part of the draft. Formal ratification and operational integration remain pending.
 
-The current SearchDocument draft does not carry permission snapshots; Paperless remains the final document authorization authority. Any future snapshot needs an approved use case and compatibility review.
+SearchDocument carries three optional permission fields (`ownerId`, `viewerUserIds`, `viewerGroupIds`) used only to narrow autocomplete to the requesting viewer. They are a snapshot that can lag; Paperless remains the final document authorization authority.
 
 Operational calls require authenticated and authorized service clients. The IAM mechanism remains undecided, and the draft does not yet formally declare an OpenAPI security scheme; tooling cannot enforce authentication from this specification alone. Autocomplete requires both current document visibility and current term freshness checks before public disclosure.
 

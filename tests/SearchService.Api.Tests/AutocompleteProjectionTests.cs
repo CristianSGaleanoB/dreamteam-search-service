@@ -43,7 +43,59 @@ public class AutocompleteProjectionTests
         Assert.NotNull(engine.Written["added_epoch_micros"]);
     }
 
-    private sealed class Engine(bool autocomplete) : ISearchEngineTransport
+    [Theory]
+    // No owner: visible to everyone, whatever else is granted.
+    [InlineData("""{"ownerId":null,"viewerUserIds":[3],"viewerGroupIds":[4]}""", """["all"]""")]
+    [InlineData("""{"ownerId":7,"viewerUserIds":[],"viewerGroupIds":[]}""", """["u:7"]""")]
+    [InlineData("""{"ownerId":7,"viewerUserIds":[8,7],"viewerGroupIds":[2]}""", """["u:7","u:8","g:2"]""")]
+    [InlineData("""{"ownerId":7.0,"viewerUserIds":[8.0],"viewerGroupIds":[2e0]}""", """["u:7","u:8","g:2"]""")]
+    // Absent permissions are unknown: no key, so no restricted viewer ever matches.
+    [InlineData("{}", null)]
+    public async Task Upsert_materializes_the_legacy_visibility_rule_as_keys(string permissions, string? keys)
+    {
+        var engine = new Engine(autocomplete: true);
+
+        Assert.Equal(IndexingOutcome.Applied, await ApplyAsync(engine, permissions));
+
+        Assert.Equal(keys, engine.Written!["visibility_keys"]?.ToJsonString());
+        AssertNoPermissionFields(engine.Written);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Earlier_generation_accepts_permission_fields_without_storing_them(bool autocomplete)
+    {
+        var engine = new Engine(autocomplete, visibility: false);
+
+        Assert.Equal(IndexingOutcome.Applied,
+            await ApplyAsync(engine, """{"ownerId":7,"viewerUserIds":[],"viewerGroupIds":[]}"""));
+
+        Assert.Null(engine.Written!["visibility_keys"]);
+        Assert.Equal(autocomplete, engine.Written["autocomplete_word"] is not null);
+        // The mapping is strict: an unmapped property would make the engine reject the document.
+        AssertNoPermissionFields(engine.Written);
+    }
+
+    private static Task<IndexingOutcome> ApplyAsync(Engine engine, string permissions)
+    {
+        var upsert = JsonNode.Parse(ContractTestData.Example("index-upsert-valid").GetRawText())!.AsObject();
+        var payload = upsert["payload"]!.AsObject();
+        foreach (var name in new[] { "ownerId", "viewerUserIds", "viewerGroupIds" }) { payload.Remove(name); }
+        foreach (var (name, value) in JsonNode.Parse(permissions)!.AsObject()) { payload[name] = value?.DeepClone(); }
+        return new SearchIndexingRepository(engine, "write-alias")
+            .ApplyAsync(JsonSerializer.SerializeToElement(upsert), CancellationToken.None);
+    }
+
+    private static void AssertNoPermissionFields(JsonNode written)
+    {
+        foreach (var name in new[] { "ownerId", "viewerUserIds", "viewerGroupIds" })
+        {
+            Assert.False(written.AsObject().ContainsKey(name), name);
+        }
+    }
+
+    private sealed class Engine(bool autocomplete, bool visibility = true) : ISearchEngineTransport
     {
         public JsonNode? Written { get; private set; }
 
@@ -67,6 +119,11 @@ public class AutocompleteProjectionTests
             {
                 mappings["properties"]!.AsObject().Remove("autocomplete_word");
                 mappings["_meta"]!.AsObject().Remove("paperless_autocomplete_version");
+            }
+            if (!visibility)
+            {
+                mappings["properties"]!.AsObject().Remove("visibility_keys");
+                mappings["_meta"]!.AsObject().Remove("paperless_visibility_version");
             }
             return new JsonObject
             {

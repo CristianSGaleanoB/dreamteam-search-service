@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -25,12 +26,138 @@ public class SearchEnhancementLiveTests
         VerifyAsync("US035_TEST_OPENSEARCH", "OpenSearch");
 
     [EngineFact("US035_TEST_ELASTICSEARCH")]
+    public Task Elasticsearch_never_suggests_counts_or_supports_hidden_words() =>
+        VerifyViewersAsync("US035_TEST_ELASTICSEARCH", "Elasticsearch");
+
+    [EngineFact("US035_TEST_OPENSEARCH")]
+    public Task OpenSearch_never_suggests_counts_or_supports_hidden_words() =>
+        VerifyViewersAsync("US035_TEST_OPENSEARCH", "OpenSearch");
+
+    [EngineFact("US035_TEST_ELASTICSEARCH")]
     public Task Elasticsearch_keeps_a_generation_without_autocomplete_words_usable() =>
-        VerifyEarlierGenerationAsync("US035_TEST_ELASTICSEARCH", "Elasticsearch");
+        VerifyEarlierGenerationAsync("US035_TEST_ELASTICSEARCH", "Elasticsearch", SearchIndexDefinition.RemoveAutocomplete);
 
     [EngineFact("US035_TEST_OPENSEARCH")]
     public Task OpenSearch_keeps_a_generation_without_autocomplete_words_usable() =>
-        VerifyEarlierGenerationAsync("US035_TEST_OPENSEARCH", "OpenSearch");
+        VerifyEarlierGenerationAsync("US035_TEST_OPENSEARCH", "OpenSearch", SearchIndexDefinition.RemoveAutocomplete);
+
+    [EngineFact("US035_TEST_ELASTICSEARCH")]
+    public Task Elasticsearch_never_suggests_from_a_generation_without_visibility_keys() =>
+        VerifyEarlierGenerationAsync("US035_TEST_ELASTICSEARCH", "Elasticsearch", SearchIndexDefinition.RemoveVisibility);
+
+    [EngineFact("US035_TEST_OPENSEARCH")]
+    public Task OpenSearch_never_suggests_from_a_generation_without_visibility_keys() =>
+        VerifyEarlierGenerationAsync("US035_TEST_OPENSEARCH", "OpenSearch", SearchIndexDefinition.RemoveVisibility);
+
+    private static object Unrestricted => new { unrestricted = true };
+
+    private static object Viewer(long userId, params long[] groupIds) => new { userId, groupIds };
+
+    // The test host reads alias "test-read"; point it at this run's aliases.
+    private static WebApplicationFactory<Program> LiveHost(Fixture engine, string provider)
+    {
+        var host = Host(engine.Transport, Caller, provider);
+        return host.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("SearchIndex:ReadAlias", engine.Read);
+            builder.UseSetting("SearchIndex:WriteAlias", engine.Write);
+        });
+    }
+
+    // One word of its own per way a root can be visible or hidden, and "zzcommon" in every root.
+    private static async Task VerifyViewersAsync(string variable, string provider)
+    {
+        await using var engine = await Fixture.CreateAsync(variable, provider);
+        await engine.Manager.InitializeAsync(engine.Index, engine.Read, engine.Write, CancellationToken.None);
+        Task IndexAsync(long id, string word, long? owner, long[]? users = null, long[]? groups = null, int revision = 1) =>
+            engine.UpsertAsync(id, "Note", $"zzcommon {word}", revision: revision,
+                permissions: new { ownerId = owner, viewerUserIds = users ?? [], viewerGroupIds = groups ?? [] });
+
+        await IndexAsync(60, "zzowned", 7);
+        await IndexAsync(61, "zzpublic", null);
+        await IndexAsync(62, "zzviewer", 99, users: [8]);
+        await IndexAsync(63, "zzgroup", 99, groups: [5]);
+        // A producer that sends no permission fields: the root's visibility is unknown.
+        await engine.UpsertAsync(64, "Note", "zzcommon zzunknown");
+        await IndexAsync(65, "zzsecret", 99);
+        await IndexAsync(66, "zzdeleted", null);
+        await engine.DeleteAsync(66);
+        await engine.RefreshAsync();
+
+        using var host = LiveHost(engine, provider);
+        using var client = host.CreateClient();
+
+        async Task<JsonObject> SuggestAsync(string prefix, object viewer) =>
+            await OkAsync(client, Suggestions, new { prefix, limit = 20, viewer }, "SuggestTermsResponse");
+
+        async Task<long[]> SupportAsync(JsonObject page, JsonNode suggestion) =>
+            [.. (await OkAsync(client, Support, new
+            {
+                sessionToken = (string?)page["sessionToken"],
+                termToken = (string?)suggestion["termToken"],
+                limit = 100,
+            }, "SuggestionSupportResponse"))["rootDocumentIds"]!.AsArray().Select(id => id!.GetValue<long>())];
+
+        // Every term, its count and its supporting roots, in the returned order.
+        async Task AssertSeesAsync(object viewer, params (string Term, long[] Roots)[] expected)
+        {
+            var page = await SuggestAsync("zz", viewer);
+            var actual = new List<string>();
+            foreach (var suggestion in page["suggestions"]!.AsArray())
+            {
+                var roots = await SupportAsync(page, suggestion!);
+                actual.Add($"{suggestion!["term"]} {suggestion["documentCount"]} [{string.Join(',', roots)}]");
+            }
+            Assert.Equal(expected.Select(item => $"{item.Term} {item.Roots.Length} [{string.Join(',', item.Roots)}]"), actual);
+        }
+
+        // No owner: the only root a stranger sees.
+        await AssertSeesAsync(Viewer(9), ("zzcommon", [61]), ("zzpublic", [61]));
+        // Owner.
+        await AssertSeesAsync(Viewer(7), ("zzcommon", [60, 61]), ("zzowned", [60]), ("zzpublic", [61]));
+        // Viewer user.
+        await AssertSeesAsync(Viewer(8), ("zzcommon", [61, 62]), ("zzpublic", [61]), ("zzviewer", [62]));
+        // Viewer group.
+        await AssertSeesAsync(Viewer(9, 5), ("zzcommon", [61, 63]), ("zzgroup", [63]), ("zzpublic", [61]));
+        // User and group identifiers are separate namespaces.
+        await AssertSeesAsync(Viewer(5, 7, 8), ("zzcommon", [61]), ("zzpublic", [61]));
+        await AssertSeesAsync(Viewer(7, 5), ("zzcommon", [60, 61, 63]), ("zzgroup", [63]), ("zzowned", [60]), ("zzpublic", [61]));
+        // Only an unrestricted viewer reaches the root with unknown permissions and the one nobody was granted.
+        await AssertSeesAsync(Unrestricted, ("zzcommon", [60, 61, 62, 63, 64, 65]), ("zzgroup", [63]), ("zzowned", [60]),
+            ("zzpublic", [61]), ("zzsecret", [65]), ("zzunknown", [64]), ("zzviewer", [62]));
+
+        // A hidden word is not confirmed even when the caller types all of it.
+        foreach (var hidden in new[] { "zzsecret", "zzunknown", "zzowned", "zzdeleted" })
+        {
+            Assert.Empty((await SuggestAsync(hidden, Viewer(9, 5)))["suggestions"]!.AsArray());
+        }
+
+        // As many groups as a request may carry, through a real point-in-time identifier.
+        long[] many = [5, .. Enumerable.Range(1, 999).Select(index => index * 100L)];
+        await AssertSeesAsync(Viewer(9, many), ("zzcommon", [61, 63]), ("zzgroup", [63]), ("zzpublic", [61]));
+
+        // Pages follow the same order, and a root granted after the first page stays out of the session.
+        var first = await OkAsync(client, Suggestions, new { prefix = "zz", limit = 2, viewer = Viewer(7, 5) }, "SuggestTermsResponse");
+        await IndexAsync(65, "zzsecret", 7, revision: 2);
+        await engine.RefreshAsync();
+        var second = await OkAsync(client, Suggestions, new
+        {
+            prefix = "zz",
+            limit = 2,
+            viewer = Viewer(7, 5),
+            sessionToken = (string?)first["sessionToken"],
+            cursor = (string?)first["nextCursor"],
+        }, "SuggestTermsResponse");
+        Assert.Equal(["zzcommon 3", "zzgroup 1", "zzowned 1", "zzpublic 1"],
+            first["suggestions"]!.AsArray().Concat(second["suggestions"]!.AsArray())
+                .Select(item => $"{item!["term"]} {item["documentCount"]}"));
+        Assert.False(second["hasMore"]!.GetValue<bool>());
+
+        // A permission change reaches new sessions with the next revision.
+        await IndexAsync(62, "zzviewer", 99, revision: 2);
+        await engine.RefreshAsync();
+        await AssertSeesAsync(Viewer(8), ("zzcommon", [61]), ("zzpublic", [61]));
+    }
 
     private static async Task VerifyAsync(string variable, string provider)
     {
@@ -52,14 +179,8 @@ public class SearchEnhancementLiveTests
         await engine.UpsertAsync(50, "Blob", "glasswort " + new string('é', 700_000));
         await engine.RefreshAsync();
 
-        using var host = Host(engine.Transport, Caller, provider);
-        // The test host reads alias "test-read"; point it at this run's aliases.
-        using var configured = host.WithWebHostBuilder(builder =>
-        {
-            builder.UseSetting("SearchIndex:ReadAlias", engine.Read);
-            builder.UseSetting("SearchIndex:WriteAlias", engine.Write);
-        });
-        using var client = configured.CreateClient();
+        using var host = LiveHost(engine, provider);
+        using var client = host.CreateClient();
 
         await VerifyHighlightsAsync(client);
         await VerifySuggestionsAsync(client, engine);
@@ -107,9 +228,12 @@ public class SearchEnhancementLiveTests
     {
         static string[] Terms(JsonObject page) => [.. page["suggestions"]!.AsArray().Select(item => item!["term"]!.GetValue<string>())];
         Task<JsonObject> SuggestAsync(object request) => OkAsync(client, Suggestions, request, "SuggestTermsResponse");
+        static object Everything(string prefix, int limit) => new { prefix, limit, viewer = Unrestricted };
+        static long[] Counts(JsonObject page) => [.. page["suggestions"]!.AsArray().Select(item => item!["documentCount"]!.GetValue<long>())];
 
-        var first = await SuggestAsync(new { prefix = "Inv", limit = 1 });
+        var first = await SuggestAsync(Everything("Inv", 1));
         Assert.Equal(["invoice"], Terms(first));
+        Assert.Equal([2L], Counts(first));
         Assert.True(first["hasMore"]!.GetValue<bool>());
 
         await engine.UpsertAsync(47, "Later", "invoice invoicez");
@@ -119,11 +243,13 @@ public class SearchEnhancementLiveTests
         {
             prefix = "Inv",
             limit = 1,
+            viewer = Unrestricted,
             sessionToken = (string?)first["sessionToken"],
             cursor = (string?)first["nextCursor"],
         });
         // Neither the deleted root's word nor a root indexed after the first page appears.
         Assert.Equal(["invoiced"], Terms(second));
+        Assert.Equal([1L], Counts(second));
         Assert.False(second["hasMore"]!.GetValue<bool>());
 
         var request = new JsonObject
@@ -138,12 +264,16 @@ public class SearchEnhancementLiveTests
         page = await OkAsync(client, Support, request.ToJsonString(), "SuggestionSupportResponse");
         Assert.Equal("""{"rootDocumentIds":[43],"hasMore":false,"nextCursor":null}""", page.ToJsonString());
 
-        Assert.Equal(["invoice", "invoiced", "invoicez"], Terms(await SuggestAsync(new { prefix = "inv", limit = 10 })));
-        Assert.Equal(["strasse"], Terms(await SuggestAsync(new { prefix = "Straß", limit = 10 })));
-        Assert.Equal(["tailword"], Terms(await SuggestAsync(new { prefix = "tail", limit = 10 })));
+        var ranked = await SuggestAsync(Everything("inv", 10));
+        Assert.Equal(["invoice", "invoiced", "invoicez"], Terms(ranked));
+        Assert.Equal([3L, 1L, 1L], Counts(ranked));
+        Assert.Equal(["strasse"], Terms(await SuggestAsync(Everything("Straß", 10))));
+        Assert.Equal(["tailword"], Terms(await SuggestAsync(Everything("tail", 10))));
+        // A folded prefix with regular-expression characters is matched literally.
+        Assert.Empty(Terms(await SuggestAsync(Everything("\u2474", 10))));
         // Note text is not an autocomplete source.
-        Assert.Empty(Terms(await SuggestAsync(new { prefix = "figure", limit = 10 })));
-        Assert.Empty(Terms(await SuggestAsync(new { prefix = "zzz", limit = 10 })));
+        Assert.Empty(Terms(await SuggestAsync(Everything("figure", 10))));
+        Assert.Empty(Terms(await SuggestAsync(Everything("zzz", 10))));
 
         await engine.DeleteAsync(47);
         await engine.RefreshAsync();
@@ -191,29 +321,29 @@ public class SearchEnhancementLiveTests
         Assert.NotNull((await SimilarAsync(Request(45)))["hits"]);
     }
 
-    private static async Task VerifyEarlierGenerationAsync(string variable, string provider)
+    private static async Task VerifyEarlierGenerationAsync(string variable, string provider, Action<JsonObject> remove)
     {
         await using var engine = await Fixture.CreateAsync(variable, provider);
         var definition = SearchIndexDefinition.Create("English");
-        SearchIndexDefinition.RemoveAutocomplete(definition);
+        remove(definition);
         using (var created = await engine.Client.PutAsync($"/{engine.Index}",
             new StringContent(definition.ToJsonString(), Encoding.UTF8, "application/json")))
         {
             created.EnsureSuccessStatusCode();
         }
         await engine.Manager.InitializeAsync(engine.Index, engine.Read, engine.Write, CancellationToken.None);
-        await engine.UpsertAsync(42, "Orchid invoice", "Nebula invoice total.");
+        // Permission fields are accepted even though this generation cannot store their keys.
+        await engine.UpsertAsync(42, "Orchid invoice", "Nebula invoice total.",
+            permissions: new { ownerId = 7, viewerUserIds = Array.Empty<long>(), viewerGroupIds = Array.Empty<long>() });
         await engine.RefreshAsync();
 
-        using var host = Host(engine.Transport, Caller, provider);
-        using var configured = host.WithWebHostBuilder(builder =>
-        {
-            builder.UseSetting("SearchIndex:ReadAlias", engine.Read);
-            builder.UseSetting("SearchIndex:WriteAlias", engine.Write);
-        });
-        using var client = configured.CreateClient();
+        using var host = LiveHost(engine, provider);
+        using var client = host.CreateClient();
 
-        await ErrorAsync(client, Suggestions, new { prefix = "inv", limit = 1 }, 503, "SERVICE_UNAVAILABLE");
+        foreach (var viewer in new[] { Unrestricted, Viewer(7) })
+        {
+            await ErrorAsync(client, Suggestions, new { prefix = "inv", limit = 1, viewer }, 503, "SERVICE_UNAVAILABLE");
+        }
         var highlights = await OkAsync(client, Highlights,
             new { mode = "TEXT", queryText = "nebula", rootDocumentIds = new[] { 42 } }, "GetHighlightsResponse");
         Assert.Equal("<em>Nebula</em> invoice total.", (string?)highlights["hits"]![0]!["highlights"]!["content"]);
@@ -259,7 +389,8 @@ public class SearchEnhancementLiveTests
             return Task.FromResult(new Fixture(endpoint, provider));
         }
 
-        public Task UpsertAsync(long id, string title, string content, string? note = null, string[]? tags = null, int revision = 1)
+        public Task UpsertAsync(long id, string title, string content, string? note = null, string[]? tags = null, int revision = 1,
+            object? permissions = null)
         {
             var envelope = Envelope("index-upsert-valid", id, revision);
             var payload = envelope["payload"]!;
@@ -272,6 +403,14 @@ public class SearchEnhancementLiveTests
             payload["notes"] = note is null ? new JsonArray() : new JsonArray(new JsonObject { ["text"] = note, ["user"] = "alex" });
             payload["numNotes"] = note is null ? 0 : 1;
             payload["customFields"] = new JsonArray();
+            foreach (var name in new[] { "ownerId", "viewerUserIds", "viewerGroupIds" }) { payload.AsObject().Remove(name); }
+            if (permissions is not null)
+            {
+                foreach (var (name, value) in JsonSerializer.SerializeToNode(permissions)!.AsObject())
+                {
+                    payload[name] = value?.DeepClone();
+                }
+            }
             return ApplyAsync(envelope);
         }
 
