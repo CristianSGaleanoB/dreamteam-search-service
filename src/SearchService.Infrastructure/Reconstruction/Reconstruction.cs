@@ -260,7 +260,7 @@ public sealed class Reconstruction(
             foreach (var root in manifest)
             {
                 await state.EnsureRebuildOwnerAsync(id, ct);
-                var document = await InspectAsync($"/{target}/_doc/{root.Id.ToString(CultureInfo.InvariantCulture)}", ct);
+                var document = await InspectAsync($"/{target}/_doc/{root.Id.ToString(CultureInfo.InvariantCulture)}?_source_includes=rootDocumentId,revision,search_deleted", ct);
                 var source = document?["_source"];
                 if ((long?)source?["rootDocumentId"] != root.Id
                     || (long?)source?["revision"] != root.Revision

@@ -14,10 +14,13 @@ internal static class SearchAuthentication
         var audience = section["Audience"];
         var scope = section["Scope"];
         var permittedClient = section["ClientId"];
+        // Relative dates such as "today" need the same calendar Paperless users see.
+        var zoneId = section["QueryTimeZone"] ?? "UTC";
         if (!Uri.TryCreate(authority, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
             || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)
             || string.IsNullOrWhiteSpace(audience) || string.IsNullOrWhiteSpace(scope) || scope.Any(char.IsWhiteSpace)
-            || string.IsNullOrWhiteSpace(permittedClient) || permittedClient.Any(char.IsWhiteSpace))
+            || string.IsNullOrWhiteSpace(permittedClient) || permittedClient.Any(char.IsWhiteSpace)
+            || !TimeZoneInfo.TryFindSystemTimeZoneById(zoneId, out var queryZone))
         {
             throw new InvalidOperationException("Invalid Search authentication configuration.");
         }
@@ -53,7 +56,7 @@ internal static class SearchAuthentication
                             && context.Principal.FindAll("scope")
                             .SelectMany(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
                             .Contains(scope, StringComparer.Ordinal);
-                        context.HttpContext.Features.Set(new CandidateServiceCaller(clientId, allowed));
+                        context.HttpContext.Features.Set(new CandidateServiceCaller(clientId, allowed, QueryZone: queryZone));
                     }
                     return Task.CompletedTask;
                 },

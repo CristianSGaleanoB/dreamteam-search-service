@@ -40,7 +40,7 @@ public sealed partial class SearchIndexingRepository : IIndexingOperation
             for (var attempt = 0; attempt < MaxAttempts; attempt++)
             {
                 var generation = await _indexManager.ValidateWriteTargetAsync(_writeAlias, cancellationToken);
-                using var readRequest = new HttpRequestMessage(HttpMethod.Get, $"{_writeAlias}/_doc/{id}");
+                using var readRequest = new HttpRequestMessage(HttpMethod.Get, $"{_writeAlias}/_doc/{id}?_source_includes=revision,search_event_hash");
                 using var current = await _transport.SendAsync(readRequest, cancellationToken);
                 if (await _indexManager.ValidateWriteTargetAsync(_writeAlias, cancellationToken) != generation)
                 {
