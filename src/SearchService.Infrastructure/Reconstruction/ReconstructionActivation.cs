@@ -8,12 +8,6 @@ using SearchService.Infrastructure.SearchIndex;
 
 namespace SearchService.Infrastructure.Reconstruction;
 
-public sealed record FixtureActivationConfirmations(
-    bool FixtureOnly,
-    bool WritersStopped,
-    bool PublicationDrained,
-    bool IntegrityReviewed);
-
 public sealed record ActivationRun(
     string Id,
     string RebuildId,
@@ -37,7 +31,8 @@ public sealed record ActivationRun(
     bool IntegrityReviewed,
     bool AuthoritativeEvidenceEstablished,
     string Phase,
-    string Outcome);
+    string Outcome,
+    bool PublicationPaused = false);
 
 public interface IActivationState
 {
@@ -62,17 +57,24 @@ public sealed class ReconstructionActivation(
 {
     private readonly string _environmentId = Reconstruction.CreateEnvironmentId(endpoint);
 
-    public async Task ActivateFixtureAsync(
+    public Task ActivateFixtureAsync(
         Guid rebuildId,
         string snapshotPath,
         string digest,
         FixtureActivationConfirmations confirmations,
+        CancellationToken ct) => ActivateAsync(rebuildId, snapshotPath, digest, confirmations, ct);
+
+    public async Task ActivateAsync(
+        Guid rebuildId,
+        string snapshotPath,
+        string digest,
+        IActivationApproval approval,
         CancellationToken ct)
     {
-        ValidateFixtureGate(confirmations);
+        approval.Require(developmentEnvironment, endpoint);
         var rebuild = await ReadRebuildAsync(rebuildId, ct);
         Reconstruction.ValidateRunIdentity(rebuild, rebuildId, provider, _environmentId, read, write);
-        EnsureFixtureRebuild(rebuild, rebuildId);
+        EnsureActivatableRebuild(rebuild, rebuildId, approval.SourceKind);
 
         using var feed = new FileReconstructionFeed(snapshotPath, digest);
         if (feed.Digest != rebuild.Digest || feed.Boundary != rebuild.Boundary
@@ -88,10 +90,10 @@ public sealed class ReconstructionActivation(
         var replacement = new SearchGenerationIdentity(rebuild.Target, rebuild.TargetIndexUuid!, true);
         await ValidatePreSwitchStateAsync(rebuild, original, replacement, feed, ct);
 
-        var run = new ActivationRun(
+        var run = approval.Stamp(new ActivationRun(
             rebuildId.ToString("N"),
             rebuild.Id,
-            "Fixture",
+            approval.Mode,
             provider,
             _environmentId,
             rebuild.ClusterIdentity!,
@@ -106,12 +108,12 @@ public sealed class ReconstructionActivation(
             write,
             rebuild.TemporaryReadAlias,
             rebuild.TemporaryWriteAlias,
-            confirmations.WritersStopped,
-            confirmations.PublicationDrained,
-            confirmations.IntegrityReviewed,
+            false,
+            false,
+            false,
             false,
             "Switching",
-            "Atomic alias switch intent persisted; outcome not yet observed.");
+            "Atomic alias switch intent persisted; outcome not yet observed."));
 
         await state.BeginActivationAsync(run, ct);
         await state.EnsureActivationOwnerAsync(rebuildId, ct);
@@ -182,9 +184,15 @@ public sealed class ReconstructionActivation(
         }
     }
 
-    public async Task RecoverFixtureAsync(
+    public Task RecoverFixtureAsync(
         Guid activationId,
         FixtureActivationConfirmations confirmations,
+        bool originalProcessStopped,
+        CancellationToken ct) => RecoverAsync(activationId, confirmations, originalProcessStopped, ct);
+
+    public async Task RecoverAsync(
+        Guid activationId,
+        IActivationApproval approval,
         bool originalProcessStopped,
         CancellationToken ct)
     {
@@ -192,12 +200,12 @@ public sealed class ReconstructionActivation(
         {
             throw new InvalidOperationException("Offline confirmation that the original activation process is stopped is required.");
         }
-        ValidateFixtureGate(confirmations);
+        approval.Require(developmentEnvironment, endpoint);
         var json = await state.ActivationStatusAsync(activationId, ct)
             ?? throw new InvalidOperationException("Unknown activation run.");
         var run = JsonSerializer.Deserialize<ActivationRun>(json)
             ?? throw new InvalidDataException("Invalid activation state.");
-        ValidateActivationIdentity(run, activationId);
+        ValidateActivationIdentity(run, activationId, approval);
         var ownerActive = await state.IsActivationOwnerAsync(activationId, ct);
         if (run.Phase is not ("Switching" or "RecoveryRequired") && !ownerActive)
         {
@@ -241,40 +249,25 @@ public sealed class ReconstructionActivation(
         }
     }
 
-    private void ValidateFixtureGate(FixtureActivationConfirmations confirmations)
-    {
-        if (!developmentEnvironment
-            || !Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
-            || !uri.IsLoopback
-            || uri.Scheme is not ("http" or "https")
-            || !confirmations.FixtureOnly
-            || !confirmations.WritersStopped
-            || !confirmations.PublicationDrained
-            || !confirmations.IntegrityReviewed)
-        {
-            throw new InvalidOperationException("Fixture activation requires Development, a loopback engine, and all explicit offline confirmations.");
-        }
-    }
-
     private async Task<RebuildRun> ReadRebuildAsync(Guid id, CancellationToken ct)
     {
         var json = await state.RebuildStatusAsync(id, ct) ?? throw new InvalidOperationException("Unknown reconstruction run.");
         return JsonSerializer.Deserialize<RebuildRun>(json) ?? throw new InvalidDataException("Invalid reconstruction state.");
     }
 
-    private static void EnsureFixtureRebuild(RebuildRun rebuild, Guid rebuildId)
+    private static void EnsureActivatableRebuild(RebuildRun rebuild, Guid rebuildId, string sourceKind)
     {
         if (rebuild.Id != rebuildId.ToString("N")
             || rebuild.Phase != "Validated"
             || rebuild.ValidationResult != "Passed"
-            || rebuild.SourceKind != "Fixture"
+            || rebuild.SourceKind != sourceKind
             || string.IsNullOrWhiteSpace(rebuild.ClusterIdentity)
             || string.IsNullOrWhiteSpace(rebuild.OriginalIndex)
             || string.IsNullOrWhiteSpace(rebuild.OriginalIndexUuid)
             || string.IsNullOrWhiteSpace(rebuild.TargetIndexUuid)
             || !FileReconstructionFeed.IsValidDigest(rebuild.Digest))
         {
-            throw new InvalidOperationException("Only a validated fixture reconstruction with persisted physical identities can be activated.");
+            throw new InvalidOperationException($"Only a validated {sourceKind} reconstruction with persisted physical identities can be activated.");
         }
     }
 
@@ -405,19 +398,17 @@ public sealed class ReconstructionActivation(
     private async Task SaveRecoveryRequiredAsync(ActivationRun run, string outcome, CancellationToken ct) =>
         await state.SaveActivationAsync(run with { Phase = "RecoveryRequired", Outcome = outcome }, false, ct);
 
-    private void ValidateActivationIdentity(ActivationRun run, Guid id)
+    private void ValidateActivationIdentity(ActivationRun run, Guid id, IActivationApproval approval)
     {
         if (run.Id != id.ToString("N")
             || run.RebuildId != id.ToString("N")
-            || run.Mode != "Fixture"
             || run.Provider != provider
             || run.EnvironmentId != _environmentId
             || run.ReadAlias != read
             || run.WriteAlias != write
-            || run.AuthoritativeEvidenceEstablished
-            || !run.WritersStopped || !run.PublicationDrained || !run.IntegrityReviewed)
+            || !approval.Matches(run))
         {
-            throw new InvalidDataException("Activation state belongs to another configuration or lacks its fixture safety assertions.");
+            throw new InvalidDataException("Activation state belongs to another configuration or mode, or lacks its safety assertions.");
         }
     }
 }

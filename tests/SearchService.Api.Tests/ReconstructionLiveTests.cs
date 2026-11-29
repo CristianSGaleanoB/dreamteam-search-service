@@ -47,6 +47,68 @@ public sealed class ReconstructionLiveTests
     public Task OpenSearch_activates_a_replacement_prepared_before_the_suggestion_fields() =>
         VerifyEarlierReplacementsAsync("US037_TEST_OPENSEARCH", "OpenSearch");
 
+    [ReconstructionEngineFact("US037_TEST_ELASTICSEARCH")]
+    public Task Elasticsearch_activates_a_signed_Paperless_snapshot_authoritatively() =>
+        VerifyAuthoritativeAsync("US037_TEST_ELASTICSEARCH", "Elasticsearch");
+
+    [ReconstructionEngineFact("US037_TEST_OPENSEARCH")]
+    public Task OpenSearch_activates_a_signed_Paperless_snapshot_authoritatively() =>
+        VerifyAuthoritativeAsync("US037_TEST_OPENSEARCH", "OpenSearch");
+
+    private static async Task VerifyAuthoritativeAsync(string endpointVariable, string provider)
+    {
+        var endpoint = new Uri(Environment.GetEnvironmentVariable(endpointVariable)!);
+        Assert.True(endpoint.IsLoopback);
+        var port = int.Parse(Environment.GetEnvironmentVariable("US037_TEST_VALKEY_PORT")!, System.Globalization.CultureInfo.InvariantCulture);
+        var suffix = Guid.NewGuid().ToString("N");
+        var (stream, group) = ($"us047-authoritative-{suffix}", $"authoritative-{suffix}");
+        var (active, read, write) = ($"us047-active-{suffix}", $"us047-read-{suffix}", $"us047-write-{suffix}");
+        var runId = Guid.NewGuid();
+        var id = runId.ToString("N");
+        var target = $"paperless-rebuild-{id}";
+        var keyFile = SnapshotKeyFile(stream);
+        using var broker = await ConnectionMultiplexer.ConnectAsync($"127.0.0.1:{port}");
+        var database = broker.GetDatabase();
+        using var client = new HttpClient { BaseAddress = endpoint };
+        using var transport = new SearchEngineTransport(new HttpClient { BaseAddress = endpoint }, Options.Create(new SearchEngineOptions { Provider = provider }));
+        try
+        {
+            await new ElasticsearchIndexManager(transport).InitializeAsync(active, read, write, CancellationToken.None);
+            var key = Encoding.ASCII.GetBytes(new string('k', 32));
+            await File.WriteAllBytesAsync(keyFile, key);
+            var fixture = FixturePath();
+            var digest = Digest(fixture);
+            var signature = Convert.ToHexStringLower(HMACSHA256.HashData(key, await File.ReadAllBytesAsync(fixture)));
+            Task<string> Admin(params string[] arguments) =>
+                RunAdminCommandAsync(endpoint, provider, port, stream, group, read, write, arguments);
+
+            await Admin("--reconstruct", id, target, fixture, digest, "--signature", signature);
+            Assert.Equal("Paperless", (await ReadRunAsync(database, stream, group, runId)).SourceKind);
+            await Admin("--activate-reconstruction", id, fixture, digest, "--mode", "authoritative",
+                "--confirm-publication-paused", "--confirm-integrity-reviewed");
+
+            var activation = await ReadActivationRunAsync(database, stream, group, runId);
+            Assert.Equal(("Authoritative", "Activated"), (activation.Mode, activation.Phase));
+            Assert.True(activation.AuthoritativeEvidenceEstablished);
+            Assert.True(activation.PublicationPaused);
+            Assert.False(activation.WritersStopped);
+            await AssertPublicTopologyAsync(client, target, read, write);
+            // An event held by the publication barrier now reaches the new generation.
+            var operation = new SearchIndexingRepository(transport, write);
+            Assert.Equal(IndexingOutcome.Applied,
+                await operation.ApplyAsync(RevisionEvent("index-upsert-valid", 42, 5), CancellationToken.None));
+            Assert.Equal(5, (await ReadDocumentAsync(client, target, 42))["_source"]!["revision"]!.GetValue<long>());
+        }
+        finally
+        {
+            File.Delete(keyFile);
+            var failures = await CleanupAsync(client, database, stream, group, [active, target], [read, write, target + "-read", target + "-write"]);
+            Assert.Empty(failures);
+        }
+    }
+
+    private static string SnapshotKeyFile(string stream) => Path.Combine(Path.GetTempPath(), $"{stream}.key");
+
     private static async Task VerifyEarlierReplacementsAsync(string endpointVariable, string provider)
     {
         // Without visibility keys, then without autocomplete words either.
@@ -486,6 +548,7 @@ public sealed class ReconstructionLiveTests
         start.Environment["IndexingConsumer__Stream"] = stream;
         start.Environment["IndexingConsumer__Group"] = group;
         start.Environment["IndexingConsumer__Consumer"] = "admin-command-test";
+        start.Environment["Reconstruction__SnapshotKeyFile"] = SnapshotKeyFile(stream);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Unable to start Search administrative command test.");
         var outputTask = process.StandardOutput.ReadToEndAsync();
         var errorTask = process.StandardError.ReadToEndAsync();

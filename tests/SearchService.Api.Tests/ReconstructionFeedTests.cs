@@ -192,6 +192,43 @@ public sealed class ReconstructionFeedTests
             run, id, "Elasticsearch", new string('b', 64), "paperless-read", "paperless-write"));
     }
 
+    [Fact]
+    public void A_signed_snapshot_is_authenticated_and_an_unsigned_one_is_not()
+    {
+        var path = FixturePath();
+        var key = Encoding.ASCII.GetBytes(new string('k', 32));
+        var signature = Convert.ToHexStringLower(HMACSHA256.HashData(key, File.ReadAllBytes(path)));
+
+        using var signed = new FileReconstructionFeed(path, Digest(path), new SnapshotSignature(key, signature.ToUpperInvariant()));
+        using var unsigned = new FileReconstructionFeed(path, Digest(path));
+
+        Assert.True(signed.IsAuthenticated);
+        Assert.False(unsigned.IsAuthenticated);
+        var otherKey = Encoding.ASCII.GetBytes(new string('x', 32));
+        Assert.Throws<InvalidDataException>(() =>
+            new FileReconstructionFeed(path, Digest(path), new SnapshotSignature(otherKey, signature)));
+    }
+
+    [Fact]
+    public void A_signing_key_is_loaded_without_its_newline_and_must_be_long_enough()
+    {
+        var signature = new string('a', 64);
+        var valid = WriteSnapshot(new string('k', 32) + "\n");
+        var tooShort = WriteSnapshot("short");
+        try
+        {
+            Assert.Equal(32, SnapshotSignature.Load(valid, signature).Key.Length);
+            Assert.Throws<InvalidOperationException>(() => SnapshotSignature.Load(tooShort, signature));
+            Assert.Throws<InvalidOperationException>(() => SnapshotSignature.Load(null, signature));
+            Assert.Throws<ArgumentException>(() => SnapshotSignature.Load(valid, "not-a-signature"));
+        }
+        finally
+        {
+            File.Delete(valid);
+            File.Delete(tooShort);
+        }
+    }
+
     private static async Task<List<JsonElement>> CollectAsync(FileReconstructionFeed feed)
     {
         var events = new List<JsonElement>();
