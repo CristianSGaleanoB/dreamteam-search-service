@@ -45,7 +45,7 @@ A directory inside the Paperless repository is **not** necessarily part of the D
 
 | Component | Observed state | Target responsibility |
 | --- | --- | --- |
-| Search Service (.NET) | Candidate query path, provider-backed indexing operations, opt-in Valkey consumer/recovery, isolated fixture reconstruction, and Development-loopback-only fixture activation/recovery | Integrate authoritative publication/feed and validate production synchronization before cutover |
+| Search Service (.NET) | Candidate query path, provider-backed indexing operations, opt-in Valkey consumer/recovery, isolated reconstruction, Development-loopback-only fixture activation, and authoritative activation/recovery of signed Paperless snapshots | Validate production synchronization and operational cutover with the target deployment |
 | Paperless Search | Local Tantivy backend and existing search APIs | Maintain behavior during Strangler Fig cutover |
 | `PaperlessAcl.Search` | US-045 query HTTP adapter, validation and typed outcomes at `98fcb95` | Integrate query delegation and event publication |
 | `PaperlessAcl.Service` | Registers OCR dependencies and maps OCR endpoints | Host Search ACL endpoints when implemented |
