@@ -1,7 +1,7 @@
 # Search Service — Overview
 
 **Project:** Dream Team / Software Development 6 Capstone  
-**Status:** Provider-backed indexing and candidate queries, asynchronous event consumption, and controlled fixture reconstruction and activation are implemented. Authoritative Paperless integration and production cutover remain pending.
+**Status:** Provider-backed indexing and candidate queries, asynchronous event consumption, controlled reconstruction, fixture activation, and authoritative activation of signed Paperless snapshots are implemented. Production cutover remains pending.
 
 **Primary migration reference:** US010 (analysis), US011 (architecture ADR), US017 (service initialization), US024 (contracts)
 
@@ -18,7 +18,7 @@ Incrementally extract the document-search capability from Paperless-ngx into an 
 ## Integration direction
 
 - **Queries:** Paperless → Search ACL → synchronous Search API → configured engine; Paperless performs final authorization.
-- **Indexing:** Paperless projects authoritative changes → asynchronous UPSERT/DELETE delivery → Search Service → configured engine. Valkey Streams is selected. Search-side consumption, retry and recovery are implemented; reliable publication from Paperless and authoritative reconciliation remain open.
+- **Indexing:** Paperless projects authoritative changes → asynchronous UPSERT/DELETE delivery → Search Service → configured engine. Valkey Streams is selected. Search-side consumption, retry and recovery are implemented; Paperless publication, reconciliation and a signed reconstruction snapshot are provided by US-047; production qualification remains open.
 - **Legacy fallback:** preserve the Tantivy route until replacement behavior has been validated and cutover approved.
 
 ## Legacy capabilities to preserve
@@ -27,7 +27,7 @@ Full text, title-only search, advanced query syntax and metadata fields, relevan
 
 ## Current implementation boundary
 
-The service has provider-backed Elasticsearch/OpenSearch indexing/query components, an opt-in Valkey Streams consumer with durable retry and terminal-failure state, and a controlled fixture-based reconstruction workflow with Development-loopback-only alias activation and explicit recovery. Paperless-side event publication, an authoritative reconstruction feed, concurrent-change reconciliation, production alias cutover, and Paperless Search integration are **not** established. OCR ACL's temporary EchoWorker does not constitute a Search implementation. See [the reconstruction procedure and limitations](reconstruction/README.md).
+The service has provider-backed Elasticsearch/OpenSearch indexing/query components, an opt-in Valkey Streams consumer with durable retry and terminal-failure state, and a controlled reconstruction workflow with Development-loopback-only fixture activation, authoritative activation of signed Paperless snapshots, and explicit recovery. Production alias cutover and production qualification are **not** established. OCR ACL's temporary EchoWorker does not constitute a Search implementation. See [the reconstruction procedure and limitations](reconstruction/README.md).
 
 ## Documentation map
 

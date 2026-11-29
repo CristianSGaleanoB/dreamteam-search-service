@@ -37,9 +37,9 @@ A directory inside the Paperless repository is **not** necessarily part of the D
 2. Paperless creates a SearchDocument snapshot and an UPSERT/DELETE event using versioned contracts; the commit/publication reliability boundary remains to be implemented by the producer story.
 3. The future Paperless publishing path sends committed events through Valkey Streams.
 4. Search Service consumes the event, validates the envelope, applies the US-034 revision/idempotency operation, and updates its derived search index.
-5. Search can reconstruct an isolated generation and atomically activate a fixture generation only in an explicitly confirmed Development loopback environment. Authoritative Paperless retrieval, concurrent-change reconciliation, and production activation are not implemented.
+5. Search can reconstruct an isolated generation. It activates a signed Paperless snapshot in authoritative mode, where the Paperless publication barrier holds concurrent changes, and an unsigned fixture only in an explicitly confirmed Development loopback environment. Production cutover is not established.
 
-**Open integration:** reliable Paperless publication, revision allocation, the authoritative snapshot boundary, and replay/reconciliation semantics must be agreed with US-047. Search-side Valkey delivery, bounded retry/dead-letter handling, controlled fixture reconstruction, and fixture-only alias activation/recovery are implemented; production completeness is not established.
+**Open integration:** Paperless (US-047) provides publication, revisions, reconciliation and the signed snapshot behind its publication barrier. Search-side Valkey delivery, bounded retry/dead-letter handling, controlled reconstruction, and alias activation/recovery are implemented; production completeness is not established.
 
 ## Current code versus target
 
