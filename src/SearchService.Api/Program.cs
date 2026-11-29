@@ -65,20 +65,23 @@ if (reconstruction)
         var activate = args[0] == "--activate-reconstruction";
         var activationStatus = args[0] == "--activation-status";
         var recoverActivation = args[0] == "--recover-activation";
-        var requiredArguments = args[0] switch
+        var validArguments = args[0] switch
         {
-            "--reconstruct" => 5,
-            "--reconstruction-status" => 2,
-            "--abandon-reconstruction" => 3,
-            "--activate-reconstruction" => 10,
-            "--activation-status" => 2,
-            "--recover-activation" => 9,
-            _ => -1,
+            "--reconstruct" => args.Length == 5 || (args.Length == 7 && args[5] == "--signature"),
+            "--reconstruction-status" or "--activation-status" => args.Length == 2,
+            "--abandon-reconstruction" => args.Length == 3,
+            "--activate-reconstruction" => args.Length > 4,
+            "--recover-activation" => args.Length > 3 && args[2] == "--confirm-process-stopped",
+            _ => false,
         };
-        if (args.Length != requiredArguments || !Guid.TryParseExact(args[1], "N", out var id))
+        if (!validArguments || !Guid.TryParseExact(args[1], "N", out var id))
         {
             throw new ArgumentException("Invalid reconstruction command arguments.");
         }
+
+        var approval = activate ? ActivationApproval.Parse(args[4..])
+            : recoverActivation ? ActivationApproval.Parse(args[3..])
+            : null;
 
         var broker = builder.Configuration.GetSection(IndexingConsumerOptions.Section).Get<IndexingConsumerOptions>()
             ?? throw new InvalidOperationException();
@@ -162,27 +165,8 @@ if (reconstruction)
                 await coordinator.AbandonAsync(id, true, ct);
                 Console.WriteLine($"Reconstruction recovery completed without deleting engine resources for run {id:N}.");
             }
-            else if (activate || recoverActivation)
+            else if (approval is not null)
             {
-                var expectedMode = activate
-                    ? args[4] == "--mode" && args[5] == "fixture"
-                    : args[3] == "--mode" && args[4] == "fixture";
-                var expectedConfirmations = activate
-                    ? args[6] == "--confirm-fixture-only"
-                        && args[7] == "--confirm-writers-stopped"
-                        && args[8] == "--confirm-publication-drained"
-                        && args[9] == "--confirm-integrity-reviewed"
-                    : args[2] == "--confirm-process-stopped"
-                        && args[5] == "--confirm-fixture-only"
-                        && args[6] == "--confirm-writers-stopped"
-                        && args[7] == "--confirm-publication-drained"
-                        && args[8] == "--confirm-integrity-reviewed";
-                if (!expectedMode || !expectedConfirmations)
-                {
-                    throw new ArgumentException("Explicit fixture mode and all offline activation confirmations are required.");
-                }
-
-                var confirmations = new FixtureActivationConfirmations(true, true, true, true);
                 var activation = new ReconstructionActivation(
                     app.Services.GetRequiredService<ISearchEngineTransport>(),
                     app.Services.GetRequiredService<ElasticsearchIndexManager>(),
@@ -194,18 +178,21 @@ if (reconstruction)
                     builder.Environment.IsDevelopment());
                 if (activate)
                 {
-                    await activation.ActivateFixtureAsync(id, args[2], args[3], confirmations, ct);
-                    Console.WriteLine($"Fixture generation activation completed for run {id:N}.");
+                    await activation.ActivateAsync(id, args[2], args[3], approval, ct);
+                    Console.WriteLine($"{approval.Mode} generation activation completed for run {id:N}.");
                 }
                 else
                 {
-                    await activation.RecoverFixtureAsync(id, confirmations, true, ct);
-                    Console.WriteLine($"Fixture generation activation recovery completed for run {id:N}.");
+                    await activation.RecoverAsync(id, approval, true, ct);
+                    Console.WriteLine($"{approval.Mode} generation activation recovery completed for run {id:N}.");
                 }
             }
             else
             {
-                using var feed = new FileReconstructionFeed(args[3], args[4]);
+                var signature = args.Length == 7
+                    ? SnapshotSignature.Load(builder.Configuration["Reconstruction:SnapshotKeyFile"], args[6])
+                    : null;
+                using var feed = new FileReconstructionFeed(args[3], args[4], signature);
                 await coordinator.RunAsync(id, args[2], feed, ct);
                 Console.WriteLine($"Validated replacement for run {id:N}.");
             }

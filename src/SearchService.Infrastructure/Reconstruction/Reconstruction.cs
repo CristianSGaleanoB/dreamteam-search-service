@@ -149,7 +149,12 @@ public sealed class Reconstruction(
             0,
             "Preparing",
             "NotValidated",
-            SourceKind: feed is FileReconstructionFeed ? "Fixture" : "Unsupported");
+            SourceKind: feed switch
+            {
+                FileReconstructionFeed { IsAuthenticated: true } => ReconstructionSource.Paperless,
+                FileReconstructionFeed => ReconstructionSource.Fixture,
+                _ => "Unsupported",
+            });
         await state.BeginRebuildAsync(run, ct);
 
         try

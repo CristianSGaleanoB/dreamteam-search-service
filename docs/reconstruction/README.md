@@ -1,6 +1,6 @@
-# Controlled Search Index Reconstruction and Fixture Activation (US-037)
+# Controlled Search Index Reconstruction and Activation (US-037, US-047)
 
-The workflow reconstructs an isolated v3-compatible generation from a bounded, immutable NDJSON snapshot. Increment 4 adds a deliberately restricted fixture activation path for disposable Development loopback environments. Neither feature establishes production synchronization with Paperless.
+The workflow reconstructs an isolated v3-compatible generation from a bounded, immutable NDJSON snapshot. A signed Paperless snapshot can be activated in authoritative mode. An unsigned fixture can only be activated in a restricted mode for disposable Development loopback environments.
 
 ## Workflow and safety
 
@@ -37,7 +37,7 @@ Calculate the digest for the supplied file with:
 sha256sum docs/reconstruction/synthetic.ndjson
 ```
 
-The digest detects input changes; it does **not** establish Paperless authority. `boundary` identifies the source snapshot's declared point-in-time boundary and is not proof of transaction consistency or synchronization with concurrent updates.
+The digest detects input changes; it does **not** establish Paperless authority. The signature described under *Authoritative mode* does. `boundary` identifies the source snapshot's declared point-in-time boundary.
 
 ## Commands
 
@@ -62,19 +62,40 @@ dotnet run --project src/SearchService.Api -- \
   --confirm-integrity-reviewed
 ```
 
-Fixture activation is accepted only when `ASPNETCORE_ENVIRONMENT=Development`, the configured engine endpoint is loopback, and all four explicit flags are present. These flags are operator assertions, not evidence supplied by Paperless or proof that a producer/consumer is stopped. The CLI does not start HTTP hosting or the indexing consumer. There is no authoritative activation mode; production activation fails closed until an approved Paperless feed, write barrier, durable synchronization boundary, and integrity evidence exist.
+Fixture activation is accepted only when `ASPNETCORE_ENVIRONMENT=Development`, the configured engine endpoint is loopback, and all four explicit flags are present. These flags are operator assertions, not evidence supplied by Paperless or proof that a producer/consumer is stopped. The CLI does not start HTTP hosting or the indexing consumer. Fixture mode cannot activate a signed snapshot, and authoritative mode cannot activate a fixture.
 
 The same `IndexingConsumer` stream/group configuration selects the durable state keys. Restrict its broker ACL to the stream and the `attempts`, `dead`, `lost`, `replays`, `rebuild-owner`, `rebuilds`, `activation-owner`, and `activations` control keys, plus required Valkey group operations and scripting. Reconstruction and activation need engine permissions to inspect physical identities and aliases, create the isolated generation and temporary aliases/guards, index/refresh/search/count/read its documents, atomically update public aliases and remove temporary aliases/guards, and inspect health. Give these permissions only to the authorized operator identity; do not use general-purpose administrative credentials.
 
 Valkey Lua scripts are atomic with respect to interleaving commands, but script errors do not roll back commands already executed. In particular, if replay `XADD` succeeds and recording the replay ID then fails, repeating the command can publish a duplicate. Stable event IDs and US-034 revision-aware operations make duplicate delivery safe, but operators must inspect the replay audit hash and stream after uncertain replies. Reconstruction begin/save scripts can similarly leave an owner claim or state record after an uncertain response; do not assume that a timeout means no write occurred.
 
-## US-047 feed agreement and limitations
+## Authoritative mode
 
-This workflow supplies only `FileReconstructionFeed` for controlled fixtures. It does not retrieve authoritative Paperless data, define a Paperless transaction/snapshot API, provide an enforceable write barrier, reconcile committed events concurrent with the snapshot, or prove that the declared boundary includes all changes. The sample file is synthetic. A fixture activation switches aliases only in the explicitly isolated Development loopback mode; it is not a production cutover or synchronization guarantee.
+Paperless supplies the feed (`docs/search-projection.md` in paperless-ngx):
 
-Before US-047 integration, Paperless and Search must agree on an authenticated authoritative feed that provides a consistent source boundary, complete current root projections including required tombstones, stable canonical event identities/revisions, and a durable replay position or equivalent synchronization mechanism. Search must not claim completeness while source gaps, missing pending entries, or unresolved integrity failures remain. Bounded replay is deferred: current stream IDs and retention do not prove a Paperless commit watermark or complete source interval, so replaying a range cannot establish AC6 completeness.
+- A **publication barrier** pauses its publisher. Documents stay writable, and newer events wait in its delivery store.
+- Behind the barrier, `search_projection_export` records every pre-existing document, then writes the latest event of every known root, including DELETE tombstones, from one REPEATABLE READ transaction.
+- The file is **signed** with HMAC-SHA256. The key has at least 32 bytes and is shared between the Paperless operator and the Search operator.
 
-Production activation, concurrent-change reconciliation, automatic failure cleanup, distributed fencing, and operational cutover remain out of scope. The previous physical generation is retained but is not assumed to be a safe rollback target. Do not reverse aliases after any writes may have reached the replacement. A rollback is safe only while the same write/publication barrier remains in force and the previous generation has independently been proven to match the current authoritative boundary; that proof and automated rollback are not available in this fixture-only increment. Otherwise, keep the current generation active and require a fresh authoritative reconstruction and reconciliation before another cutover.
+```sh
+export Reconstruction__SnapshotKeyFile=/run/secrets/search-snapshot-key
+dotnet run --project src/SearchService.Api -- \
+  --reconstruct "$run_id" "paperless-rebuild-$run_id" "$snapshot" "$sha256" --signature "$signature"
+dotnet run --project src/SearchService.Api -- \
+  --activate-reconstruction "$run_id" "$snapshot" "$sha256" \
+  --mode authoritative --confirm-publication-paused --confirm-integrity-reviewed
+```
+
+Release the Paperless barrier only after the activation is observed. Every change committed after the snapshot is still pending, so it reaches the new generation. Events published before the barrier and consumed late are rejected as Stale or Duplicate. If anything fails, release the barrier: the previous generation keeps receiving every pending event. Recover an uncertain switch with `--recover-activation "$run_id" --confirm-process-stopped --mode authoritative --confirm-publication-paused --confirm-integrity-reviewed`, keeping the barrier engaged until it resolves.
+
+Search cannot observe the barrier, so `--confirm-publication-paused` is an operator assertion. Releasing it before the switch loses the events published in between until Paperless records a newer revision. Review dead-lettered and lost entries before `--confirm-integrity-reviewed`; the snapshot supersedes their content.
+
+## Limitations
+
+Search reads a file through `FileReconstructionFeed`; there is no online feed API. The signature authenticates the producer of the file, not the moment it was made: an operator can replay an older signed snapshot. The sample file is synthetic and unsigned.
+
+Search must not claim completeness while source gaps, missing pending entries, or unresolved integrity failures remain. Bounded stream replay is deferred: current stream IDs and retention do not prove a Paperless commit watermark.
+
+Automatic failure cleanup, distributed fencing, and operational cutover remain out of scope. The previous physical generation is retained but is not assumed to be a safe rollback target. Do not reverse aliases after any writes may have reached the replacement. A rollback is safe only while the same publication barrier remains engaged and no event has reached the replacement. Otherwise, keep the current generation active and require a fresh reconstruction.
 
 ## Verification
 

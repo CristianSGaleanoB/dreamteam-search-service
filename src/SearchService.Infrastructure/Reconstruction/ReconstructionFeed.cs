@@ -38,7 +38,10 @@ public sealed class FileReconstructionFeed : IReconstructionFeed, IDisposable
     public bool IsComplete { get; private set; }
     public IReadOnlyList<ManifestRoot> Manifest { get; }
 
-    public FileReconstructionFeed(string path, string expectedDigest)
+    /// <summary>The verified bytes carry a valid Paperless signature.</summary>
+    public bool IsAuthenticated { get; }
+
+    public FileReconstructionFeed(string path, string expectedDigest, SnapshotSignature? signature = null)
     {
         if (string.IsNullOrWhiteSpace(path) || !IsValidDigest(expectedDigest))
         {
@@ -69,6 +72,9 @@ public sealed class FileReconstructionFeed : IReconstructionFeed, IDisposable
             }
             snapshot = new FileStream(snapshotPath, fileOptions);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using var authentication = signature is null
+                ? null
+                : IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, signature.Key);
             var buffer = new byte[8192];
             long copied = 0;
             int read;
@@ -81,6 +87,7 @@ public sealed class FileReconstructionFeed : IReconstructionFeed, IDisposable
                 }
 
                 hash.AppendData(buffer, 0, read);
+                authentication?.AppendData(buffer, 0, read);
                 snapshot.Write(buffer, 0, read);
             }
 
@@ -95,6 +102,14 @@ public sealed class FileReconstructionFeed : IReconstructionFeed, IDisposable
             {
                 throw new InvalidDataException("Snapshot digest mismatch.");
             }
+
+            if (authentication is not null
+                && !CryptographicOperations.FixedTimeEquals(authentication.GetHashAndReset(), signature!.Signature))
+            {
+                throw new InvalidDataException("Snapshot signature mismatch.");
+            }
+
+            IsAuthenticated = authentication is not null;
 
             snapshot.Position = 0;
             _stream = snapshot;
